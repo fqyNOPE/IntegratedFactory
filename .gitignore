@@ -162,3 +162,6 @@ android/libs/
 ## Local repository snapshot and machine configuration
 /REPO-CONTEXT.md
 /.mindustry-init/config.properties
+
+## Local scratch drafts (issue bodies, probe logs)
+/.scratch/
