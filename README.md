@@ -1,0 +1,40 @@
+# Integrated Factory
+
+**集成工厂**是一个 Mindustry Java Mod 工程，目标是把多条生产线集成到紧凑的工厂结构中。
+
+当前状态：基于 [MindustryJavaModTemplate](https://github.com/Anuken/MindustryJavaModTemplate) 的初始骨架，已经可以构建，尚未加入方块、物品或单位。
+
+## 环境要求
+
+- JDK 17
+- 首次构建需要能访问 Mindustry 的 `dependencies.jar`；离线时可用本地 JAR 覆盖
+
+## 构建
+
+```powershell
+.\gradlew.bat jar
+```
+
+产物在 `build/libs/IntegratedFactoryDesktop.jar`。这个版本只用于桌面端测试；要生成 Android 可用的 JAR，需要 Android SDK 并运行 `.\gradlew.bat deploy`。
+
+离线构建时，把 `-PmindustryDependency` 指向与 `build.gradle` 中 `mindustryVersion` 匹配的 `dependencies.jar`：
+
+```powershell
+.\gradlew.bat jar -PmindustryDependency="C:\path\to\dependencies.jar"
+```
+
+## 工程结构
+
+```text
+src/integratedfactory/
+├─ IntegratedFactory.java     # Mod 入口
+└─ content/
+   └─ Blocks.java             # 所有方块实例与注册入口
+```
+
+方块实现类放在 `world/` 下，目录按上游 `mindustry.world.blocks` 的分类组织。用户可见文案统一走 bundle，并保持中英文同步。
+
+## 版本
+
+- Mindustry：`v160.7`
+- `minGameVersion`：`160`
