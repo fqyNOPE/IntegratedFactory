@@ -17,7 +17,7 @@
 
 产物在 `build/libs/IntegratedFactoryDesktop.jar`。这个版本只用于桌面端测试；要生成 Android 可用的 JAR，需要 Android SDK 并运行 `.\gradlew.bat deploy`。
 
-离线构建时，把 `-PmindustryDependency` 指向与 `build.gradle` 中 `mindustryVersion` 匹配的 `dependencies.jar`：
+本机 `.mindustry-init/config.properties` 已指向资源池时，构建默认读取其中与 `mindustryVersion` 匹配的 `dependencies.jar`；也可以用 `-PmindustryDependency` 显式覆盖：
 
 ```powershell
 .\gradlew.bat jar -PmindustryDependency="C:\path\to\dependencies.jar"
@@ -36,5 +36,5 @@ src/integratedfactory/
 
 ## 版本
 
-- Mindustry：`v160.7`
+- Mindustry：`v160.8`
 - `minGameVersion`：`160`

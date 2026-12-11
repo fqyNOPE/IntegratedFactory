@@ -161,4 +161,4 @@ android/libs/
 
 ## Local repository snapshot and machine configuration
 /REPO-CONTEXT.md
-/.mindustry-init/
+/.mindustry-init/config.properties

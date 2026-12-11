@@ -8,10 +8,44 @@ ext{
     // - latest: depend on the latest release of mindustry
     // - be: depend on the very latest commit of mindustry
     // - v<number>: depend on a specific version
-    mindustryVersion = "v160.7"
-    // Optional local path to Mindustry's dependencies.jar. This avoids GitHub resolution
-    // in offline/restricted environments while keeping the release dependency as default.
-    mindustryDependency = findProperty("mindustryDependency") ?: System.getenv("MINDUSTRY_DEPENDENCY")
+    mindustryVersion = "v160.8"
+
+    // Local mindustry-init resource pool. The machine path lives only in the gitignored
+    // .mindustry-init/config.properties, so tracked files stay portable and CI keeps
+    // resolving the release dependency from the repository below.
+    def initConfigFile = rootProject.file(".mindustry-init/config.properties")
+    mindustryInitDir = null
+    if(initConfigFile.isFile()){
+        def initConfig = new Properties()
+        initConfigFile.withInputStream{ initConfig.load(it) }
+        def initDirValue = initConfig.getProperty("mindustryInitDir")
+        if(!initDirValue) throw new GradleException("Missing mindustryInitDir in ${initConfigFile}")
+        def initDirFile = new File(initDirValue)
+        if(!initDirFile.isAbsolute() || !initDirFile.isDirectory())
+            throw new GradleException("Invalid mindustryInitDir: ${initDirValue}")
+        mindustryInitDir = initDirFile
+    }
+    // Release resources for the declared version: three JARs, source archive and extracted source.
+    mindustryResourcesDir = mindustryInitDir ? new File(mindustryInitDir, "dependencies/${mindustryVersion}") : null
+    // Optional local path to Mindustry's dependencies.jar. Defaults to the resource pool when it is
+    // configured; otherwise the release dependency is resolved from the repository below.
+    mindustryDependency = findProperty("mindustryDependency") ?: System.getenv("MINDUSTRY_DEPENDENCY") ?: (mindustryResourcesDir ? new File(mindustryResourcesDir, "dependencies.jar").absolutePath : null)
+
+    // Shared Gradle distribution matching this repository's wrapper, prepared by mindustry-init.
+    def wrapperPropertiesFile = rootProject.file("gradle/wrapper/gradle-wrapper.properties")
+    def wrapperDistributionUrl = null
+    if(wrapperPropertiesFile.isFile()){
+        def wrapperProperties = new Properties()
+        wrapperPropertiesFile.withInputStream{ wrapperProperties.load(it) }
+        wrapperDistributionUrl = wrapperProperties.getProperty("distributionUrl")
+    }
+    def wrapperGradleMatcher = wrapperDistributionUrl ? (wrapperDistributionUrl =~ /gradle-([0-9.]+)-(bin|all)\.zip/) : null
+    if(wrapperGradleMatcher == null || !wrapperGradleMatcher.find())
+        throw new GradleException("Cannot resolve the Gradle version from gradle-wrapper.properties")
+    sharedGradleVersion = wrapperGradleMatcher.group(1)
+    sharedGradleType = wrapperGradleMatcher.group(2)
+    sharedGradleHome = mindustryInitDir ? new File(mindustryInitDir, "dependencies/gradle/${sharedGradleVersion}") : null
+
     // Comma-separated release hosts, tried in order when GitHub is unavailable.
     mindustryRepositoryUrls = (findProperty("mindustryRepositoryUrls") ?: System.getenv("MINDUSTRY_REPOSITORY_URLS") ?: "https://github.com")
             .split(",")
@@ -19,6 +53,12 @@ ext{
             .findAll{ it }
     isWindows = System.getProperty("os.name").toLowerCase().contains("windows")
     sdkRoot = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
+
+    // Fail fast when the local pool is configured but incomplete, instead of falling back to the network.
+    if(mindustryResourcesDir && !new File(mindustryResourcesDir, "dependencies.jar").isFile())
+        throw new GradleException("Missing mindustry-init dependency JAR for ${mindustryVersion}: ${new File(mindustryResourcesDir, 'dependencies.jar')}")
+    if(sharedGradleHome && !new File(sharedGradleHome, isWindows ? "bin/gradle.bat" : "bin/gradle").isFile())
+        throw new GradleException("Missing shared Gradle ${sharedGradleVersion}: ${sharedGradleHome}")
 }
 
 repositories{
