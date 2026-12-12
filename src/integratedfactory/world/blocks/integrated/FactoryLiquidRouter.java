@@ -20,9 +20,10 @@ import static mindustry.Vars.*;
  * <ul>
  * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls every liquid held
  * by a liquid input port of the rectangle (frame or interior) and hands each one
- * to an interior factory whose {@code block.consumesLiquid(liquid)} is true. A
- * liquid no factory wants stays in the port and does not stop the other liquids
- * of the same port: a liquid that nobody wants is never dropped.</li>
+ * to the interior factories whose {@code block.consumesLiquid(liquid)} is true,
+ * sharing the port's five units per tick between every factory that still has
+ * room. A liquid no factory wants stays in the port and does not stop the other
+ * liquids of the same port: a liquid that nobody wants is never dropped.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputLiquids} (or the single {@code outputLiquid}) of every
  * {@link GenericCrafter} in the interior and moves what that factory holds into
@@ -53,7 +54,7 @@ public class FactoryLiquidRouter{
     private FactoryLiquidRouter(){
     }
 
-    /** Moves up to {@code liquidPerTick} units of every held liquid per input port to a factory that consumes it. */
+    /** Moves up to {@code liquidPerTick} units of every held liquid per input port, shared by the factories that want it. */
     public static void takeInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -71,15 +72,25 @@ public class FactoryLiquidRouter{
                     float available = Math.min(liquidPerTick, port.liquids.get(liquid));
                     if(available <= 0f) continue;
 
-                    Building target = acceptingFactory(core, factories, liquid);
-                    if(target == null) continue;
+                    Seq<Building> targets = acceptingFactories(core, factories, liquid);
+                    if(targets.isEmpty()) continue;
 
-                    //the default acceptLiquid() ignores capacity, so cap the move here
-                    float flow = Math.min(available, target.block.liquidCapacity - target.liquids.get(liquid));
-                    if(flow <= 0f) continue;
+                    //an even share first: a factory that is producing frees a
+                    //little room every tick, so giving the whole move to the
+                    //first factory in tile order would permanently starve the
+                    //ones behind it. The port's rate is fixed; only the split
+                    //between the factories changes
+                    float remaining = available;
+                    float share = available / targets.size;
+                    for(int i = 0; i < targets.size && remaining > 0f; i++){
+                        remaining -= move(core, port, targets.get(i), liquid, share);
+                    }
 
-                    port.liquids.remove(liquid, flow);
-                    target.handleLiquid(core, liquid, flow);
+                    //a share a full factory could not take goes to the ones that
+                    //still have room, in the same fixed order, until it is gone
+                    for(int i = 0; i < targets.size && remaining > 0f; i++){
+                        remaining -= move(core, port, targets.get(i), liquid, remaining);
+                    }
                 }
             }
         }
@@ -167,15 +178,33 @@ public class FactoryLiquidRouter{
         return out;
     }
 
-    /** The first factory that consumes the liquid and still has room for it. */
-    private static Building acceptingFactory(Building core, Seq<Building> factories, Liquid liquid){
+    /** The factories that consume the liquid and still have room for it, in tile order and once each. */
+    private static Seq<Building> acceptingFactories(Building core, Seq<Building> factories, Liquid liquid){
+        Seq<Building> out = new Seq<>();
+        ObjectSet<Building> seen = new ObjectSet<>();
+
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
             if(factory.liquids == null) continue;
             if(!factory.block.consumesLiquid(liquid) || !factory.acceptLiquid(core, liquid)) continue;
-            if(factory.block.liquidCapacity - factory.liquids.get(liquid) > 0f) return factory;
+            if(factory.block.liquidCapacity - factory.liquids.get(liquid) <= 0f) continue;
+            //the interior scan lists a multi-tile factory once per tile; a 3x3
+            //factory must count once in the share, not nine times
+            if(seen.add(factory)) out.add(factory);
         }
-        return null;
+        return out;
+    }
+
+    /** Moves up to {@code amount} of the liquid into one factory, capped by its room; returns the amount moved. */
+    private static float move(FactoryCore.FactoryCoreBuild core, Building port, Building factory, Liquid liquid, float amount){
+        //the default acceptLiquid() ignores capacity, so cap the move here
+        float room = factory.block.liquidCapacity - factory.liquids.get(liquid);
+        float flow = Math.min(amount, room);
+        if(flow <= 0f) return 0f;
+
+        port.liquids.remove(liquid, flow);
+        factory.handleLiquid(core, liquid, flow);
+        return flow;
     }
 
     /** Puts up to one tick's worth into the core cache; the ports drain it from there. */

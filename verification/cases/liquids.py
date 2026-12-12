@@ -6,7 +6,9 @@ each of them from the game side:
 * a neighbour pushes liquid into a liquid input port, up to the port's 500-unit
   capacity;
 * the core pulls five units per port every tick (300 liquid/s) and only hands it
-  to a factory whose ``block.consumesLiquid(liquid)`` is true;
+  to a factory whose ``block.consumesLiquid(liquid)`` is true; when several
+  factories want the same liquid the five units are shared between them instead
+  of all going to the first one in tile order (task #15);
 * the core collects the factory's ``outputLiquids`` into its own cache first;
   a liquid output port only forwards what the core hands over, five units per
   liquid per port per tick (300 liquid/s per kind), and only when its filter
@@ -434,6 +436,124 @@ def test_liquid_core_multi_capacity(fx):
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check_close("liquid_core_multi_capacity.ozone", liquid(core, OZONE), 500.0)
     check_close("liquid_core_multi_capacity.hydrogen", liquid(core, HYDROGEN), 500.0)
+
+
+# a 12x12 structure has an 8x8 interior, enough for two 3x3 electrolyzers side
+# by side, or three of them (task #15)
+SUPPLY_ORIGIN = (4, 4)
+SUPPLY_SIZE = 12
+# 2x2 core in the left band, one liquid input port and one power source, exactly
+# the layout of the task's reproduction probe
+SUPPLY_CORE_ANCHOR = (4, 7)
+SUPPLY_INPUT = (6, 4)
+SUPPLY_WATER_SOURCE = (6, 3)
+SUPPLY_GENERATOR = (3, 7)
+# 3x3 electrolyzers, anchored on their center tile; in tile order the interior
+# scan sees A first, then B, then C
+SUPPLY_A = (7, 7)    # occupies 6..8 x 6..8
+SUPPLY_B = (11, 7)   # occupies 10..12 x 6..8
+SUPPLY_C = (7, 11)   # occupies 6..8 x 10..12
+
+
+def place_supply_frame(fx):
+    """Places only the 12x12 two-tile-thick shell frame."""
+    for dx in range(SUPPLY_SIZE):
+        for dy in range(SUPPLY_SIZE):
+            if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
+                fx.place(SUPPLY_ORIGIN[0] + dx, SUPPLY_ORIGIN[1] + dy, SHELL)
+
+
+def place_supply_structure(fx, factories, water=True, power=True):
+    """Builds the 12x12 structure with one liquid input port and the factories."""
+    place_supply_frame(fx)
+    fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
+    fx.place(SUPPLY_INPUT[0], SUPPLY_INPUT[1], LIQUID_INPUT)
+    if water:
+        fx.place(SUPPLY_WATER_SOURCE[0], SUPPLY_WATER_SOURCE[1], LIQUID_SOURCE)
+        fx.config(SUPPLY_WATER_SOURCE[0], SUPPLY_WATER_SOURCE[1], WATER, kind="liquid")
+    if power:
+        fx.place(SUPPLY_GENERATOR[0], SUPPLY_GENERATOR[1], POWER_SOURCE)
+    for anchor in factories:
+        fx.place(anchor[0], anchor[1], ELECTROLYZER)
+    fx.tick(1)
+
+
+def supply_water(fx, anchor):
+    """Returns the water held by one supply-case electrolyzer."""
+    return liquid(fx.building(anchor[0], anchor[1]), WATER)
+
+
+def test_liquid_supply_two_factories(fx):
+    """One input port shares its five units between two electrolyzers (task #15).
+
+    Both factories consume water. Before the fix the first one in tile order took
+    the whole five units per tick, so the second one never received water: it was
+    still empty at tick 60, and at tick 180 the two were 50 units apart. The
+    five units must be shared, and the share must show up early, not only after
+    a long accumulation.
+    """
+    fx.reset(48, 48)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B))
+    check("liquid_supply.two-formed", core_state(fx)["formed"], True)
+
+    # the water tank of an electrolyzer holds 50 units, so a full factory reads
+    # 50; the tolerance is the task's lower bound
+    fx.tick(59)
+    check_close("liquid_supply.two-tick60-a", supply_water(fx, SUPPLY_A), 50.0, tolerance=10.0)
+    check_close("liquid_supply.two-tick60-b", supply_water(fx, SUPPLY_B), 50.0, tolerance=10.0)
+
+    fx.tick(120)
+    a, b = supply_water(fx, SUPPLY_A), supply_water(fx, SUPPLY_B)
+    check_close("liquid_supply.two-tick180-a", a, 50.0, tolerance=5.0)
+    check_close("liquid_supply.two-tick180-b", b, 50.0, tolerance=5.0)
+    check_close("liquid_supply.two-fair", abs(a - b), 0.0, tolerance=1.0)
+
+
+def test_liquid_supply_three_factories(fx):
+    """One input port shares its five units among three electrolyzers (task #15)."""
+    fx.reset(48, 48)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False)
+    check("liquid_supply.three-formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], liquids={WATER: 500})
+    fx.tick(120)
+    check_close("liquid_supply.three-a", supply_water(fx, SUPPLY_A), 50.0, tolerance=5.0)
+    check_close("liquid_supply.three-b", supply_water(fx, SUPPLY_B), 50.0, tolerance=5.0)
+    check_close("liquid_supply.three-c", supply_water(fx, SUPPLY_C), 50.0, tolerance=5.0)
+
+
+def test_liquid_supply_conservation(fx):
+    """Routing five units per tick neither creates nor voids water (task #15).
+
+    There is no liquid-source and no power-source: the factories cannot craft,
+    so nothing consumes the water and the 500 units seeded in the input port must
+    still be exactly the sum the port and the two factories hold.
+    """
+    fx.reset(48, 48)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B), water=False, power=False)
+    check("liquid_supply.conservation-formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], liquids={WATER: 500})
+    fx.tick(120)
+    port = liquid(fx.building(SUPPLY_INPUT[0], SUPPLY_INPUT[1]), WATER)
+    total = port + supply_water(fx, SUPPLY_A) + supply_water(fx, SUPPLY_B)
+    check_close("liquid_supply.conserved", total, 500.0, tolerance=0.05)
+
+
+def test_liquid_supply_single_factory(fx):
+    """One factory still receives exactly five units per tick (task #15).
+
+    The single-target behaviour is the regression guard: a factory with room for
+    more than five units must still be topped up at exactly the port's rate.
+    """
+    fx.reset(48, 48)
+    place_supply_structure(fx, (SUPPLY_A,), water=False, power=False)
+    check("liquid_supply.single-formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], liquids={WATER: 500})
+    fx.tick(10)
+    check_close("liquid_supply.single-rate", supply_water(fx, SUPPLY_A), 50.0)
+    check_close("liquid_supply.single-port", liquid(fx.building(SUPPLY_INPUT[0], SUPPLY_INPUT[1]), WATER), 450.0)
 
 
 def test_liquid_core_third_liquid(fx):
