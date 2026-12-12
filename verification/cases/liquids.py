@@ -7,8 +7,9 @@ each of them from the game side:
   capacity;
 * the core pulls five units per port every tick (300 liquid/s) and only hands it
   to a factory whose ``block.consumesLiquid(liquid)`` is true;
-* the core collects the factory's ``outputLiquids`` and puts them into a
-  matching output port, or into its own cache when no port takes them;
+* the core collects the factory's ``outputLiquids`` into its own cache first;
+  a liquid output port only forwards what the core hands over, five units per
+  port per tick (300 liquid/s), and only when its filter accepts the liquid;
 * the liquid output port pushes five units per tick (300 liquid/s) to a
   neighbour that accepts the liquid, and its filter is a single-liquid whitelist;
 * the core cache holds 500 units of liquid in total.
@@ -107,6 +108,22 @@ def place_and_scan(fx):
     fx.tick(1)
 
 
+def place_bare(fx):
+    """Places the 8x8 frame, the core and the liquid output port, nothing inside.
+
+    The routing case needs no factory between the core and the port: seeding the
+    core observes the core-to-port direction on its own.
+    """
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(OUTPUT[0], OUTPUT[1], LIQUID_OUTPUT)
+    fx.tick(1)
+
+
 def core_state(fx):
     """Returns the core's structure-state fields."""
     return fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=("formed",))["fields"]
@@ -150,6 +167,38 @@ def test_liquid_input(fx):
     # products never travel backwards into the input side
     input_port = port_state(fx, INPUT)
     check("liquid_input.input-port-clean", liquid(input_port, OZONE) + liquid(input_port, HYDROGEN) == 0, True)
+
+
+def test_liquid_output_via_core(fx):
+    """The core holds the liquid and only its filter lets it into the port.
+
+    No factory sits in the structure, so the core cache is the only source: a
+    liquid the port's filter does not name must stay in the core, and a matching
+    filter must let the port receive five units per tick (300 liquid/s).
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_output_via_core.formed", core_state(fx)["formed"], True)
+
+    # a hydrogen filter does not name ozone, so the core keeps the ozone
+    fx.config(OUTPUT[0], OUTPUT[1], HYDROGEN, kind="liquid")
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 400})
+    fx.tick(30)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_output_via_core.filter-keeps", liquid(core, OZONE), 400.0)
+    check_close("liquid_output_via_core.filter-port-empty", liquid(out, OZONE), 0.0)
+
+    # five units per tick is 300 units in 60 ticks, and the core keeps the rest
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.config(OUTPUT[0], OUTPUT[1], HYDROGEN, kind="liquid")
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={HYDROGEN: 500})
+    fx.tick(60)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_output_via_core.port-rate", liquid(out, HYDROGEN), 300.0, tolerance=0.05)
+    check_close("liquid_output_via_core.core-kept", liquid(core, HYDROGEN), 200.0, tolerance=0.05)
 
 
 def test_liquid_filter(fx):

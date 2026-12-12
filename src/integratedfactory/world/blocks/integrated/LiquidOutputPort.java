@@ -15,8 +15,13 @@ import mindustry.world.blocks.ItemSelection;
 import static mindustry.Vars.*;
 
 /**
- * A 1x1 port that buffers liquids produced by the structure and pushes them to
+ * A 1x1 port that buffers the liquids the core hands over and pushes them to
  * neighbouring blocks through an optional liquid filter.
+ *
+ * <p>The core owns the structure's cache and feeds this port from there (see
+ * {@link FactoryLiquidRouter#routeOutputs}); the port never reads a factory
+ * directly. A filter that does not name a liquid keeps that liquid in the core,
+ * so the port can only forward what the filter allows.
  *
  * <p>The filter is a single-liquid whitelist, the same shape as the vanilla
  * {@link mindustry.world.blocks.sandbox.LiquidSource LiquidSource}:

@@ -6,8 +6,9 @@ each of them from the game side:
 * a neighbour pushes items into an item input port, up to 100 of each item;
 * the core pulls one item per port every tick (60 items/s), and only hands it to
   a factory whose ``block.consumesItem(item)`` is true;
-* the core collects the factory's ``outputItems`` and puts them into a matching
-  output port, or into its own cache when no port takes them;
+* the core collects the factory's ``outputItems`` into its own cache first, and
+  an output port only forwards what the core hands over: one item per port per
+  tick (60 items/s), and only when the port's filter accepts it;
 * the core cache holds 200 of each item, not 200 items in total.
 
 The sample factory is the vanilla ``surge-smelter``: 3x3, ``hasPower``, it
@@ -105,6 +106,23 @@ def place_and_scan(fx):
     fx.tick(1)
 
 
+def place_bare(fx):
+    """Places the 8x8 frame, the core and the output port, with no factory inside.
+
+    The routing case needs nothing between the core and the port: the core is
+    the only place an item can wait, so seeding the core observes the
+    core-to-port direction on its own.
+    """
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
+    fx.tick(1)
+
+
 def seed_ingredients(fx):
     """Puts exactly one craft of ingredients into the two input ports."""
     # copper 3 + lead 4 in A, titanium 2 + silicon 3 in B = the 12 items of one craft
@@ -164,7 +182,7 @@ def test_item_input(fx):
 
 
 def test_item_output(fx):
-    """The smelter's alloy reaches the unfiltered output port, which pushes 10 items/s."""
+    """The smelter's alloy reaches the unfiltered output port, which pushes 60 items/s."""
     fx.reset(48, 48)
     place_and_scan(fx)
     check("item_output.formed", core_state(fx)["formed"], True)
@@ -189,6 +207,38 @@ def test_item_output(fx):
     pushed = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"].get("surge-alloy", 0)
     check("item_output.push-rate", pushed, 60)
     check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 100 - pushed)
+
+
+def test_item_output_via_core(fx):
+    """The core hands items to the ports, and its filter decides what may leave.
+
+    The structure has no interior factory, so the core cache is the only source:
+    an item the port's filter does not name must stay in the core, and a
+    matching filter must let the port receive one item per tick (60 items/s).
+    This is the core-to-port direction of the aggregate path; the factory side,
+    where production lands in the core first, is ``test_item_filter``.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("item_output_via_core.formed", core_state(fx)["formed"], True)
+
+    # a silicon filter does not name the alloy, so the core keeps it instead of
+    # the port: the port is a channel, not a collector
+    fx.config(OUTPUT[0], OUTPUT[1], "silicon")
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"surge-alloy": 100})
+    fx.tick(30)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("item_output_via_core.filter-keeps", core["items"].get("surge-alloy", 0), 100)
+    check("item_output_via_core.filter-port-empty", out["itemsTotal"], 0)
+
+    # the matching filter lets the core hand over one item per tick: 60 in 60 ticks
+    fx.config(OUTPUT[0], OUTPUT[1], "surge-alloy")
+    fx.tick(60)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("item_output_via_core.port-rate", out["items"].get("surge-alloy", 0), 60)
+    check("item_output_via_core.core-kept", core["items"].get("surge-alloy", 0), 40)
 
 
 def test_item_filter(fx):

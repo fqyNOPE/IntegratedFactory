@@ -34,10 +34,17 @@ public class FactoryCore extends Block{
         liquidCapacity = 500f;
 
         //the core itself neither consumes nor produces power; it only merges the
-        //power graphs of the factories inside the structure
+        //power graphs of the factories inside the structure. It still has to
+        //count as a power block that can be linked, otherwise a vanilla power
+        //node placed a few tiles away never picks it as a target:
+        //PowerNode.getPotentialLinks accepts only outputsPower, consumesPower or
+        //PowerNode itself (v160.8 core/src/mindustry/world/blocks/power/PowerNode.java:224-225).
+        //outputsPower with a zero production keeps the core neutral, while the
+        //node's placed() can auto-link to it exactly as it does to a powered
+        //vanilla factory
         hasPower = true;
         consumesPower = false;
-        outputsPower = false;
+        outputsPower = true;
     }
 
     /**
@@ -70,13 +77,18 @@ public class FactoryCore extends Block{
             //an unformed structure neither takes nor hands over anything, and nothing is
             //cached, so the first tick after it forms already routes
             if(formed){
-                //liquids move every tick: 300 units per second is five units per tick per port
+                //liquids move every tick: 300 units per second is five units per tick per
+                //port. Both directions drain the core into the ports before they collect
+                //new production, so a produced item or liquid is observable in the core
+                //cache first and only leaves it on the next tick
                 FactoryLiquidRouter.takeInputs(this);
+                FactoryLiquidRouter.routeOutputs(this);
                 FactoryLiquidRouter.collectOutputs(this);
 
                 //items move every tick too: 60 per second is one item per tick per port
                 if(timer(timerItemTransfer, FactoryItemRouter.ticksPerItem)){
                     FactoryItemRouter.takeInputs(this);
+                    FactoryItemRouter.routeOutputs(this);
                 }
                 FactoryItemRouter.collectOutputs(this);
             }
@@ -116,6 +128,13 @@ public class FactoryCore extends Block{
             if(changed || cleared){
                 FactoryPower.reflow(this);
             }
+        }
+
+        @Override
+        public float getPowerProduction(){
+            //the core is a link, not a generator: it only declares outputsPower
+            //so power nodes may auto-link to it, and must add nothing to the graph
+            return 0f;
         }
 
         @Override

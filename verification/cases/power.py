@@ -105,6 +105,34 @@ def test_power_join(fx):
     check("power_join", press["status"] > 0, True)
 
 
+def test_power_core_neutral(fx):
+    """The core counts as a power block but neither produces nor consumes power.
+
+    It has to count as one so a vanilla power node may laser-link to it
+    (``PowerNode.getPotentialLinks`` only accepts ``outputsPower``,
+    ``consumesPower`` or ``PowerNode`` itself, v160.8
+    ``core/src/mindustry/world/blocks/power/PowerNode.java:224-225``). This case
+    keeps the other half of that rule observable: with a generator against the
+    core the interior press really runs, the core's own ``power.status`` stays
+    zero, and without the generator the press stops.
+    """
+    fx.reset(48, 48)
+    place_structure(fx)
+    check("power_core.formed", core_state(fx)["formed"], True)
+
+    fx.tick(5)
+    check("power_core.joined", power(fx, PRESS_ANCHOR)["graph"], power(fx, CORE_ANCHOR)["graph"])
+    check("power_core.press-powered", power(fx, PRESS_ANCHOR)["status"] > 0, True)
+    # the core is a link, not a machine: being a power block must not make it
+    # draw or deliver power of its own
+    check_close("power_core.status", power(fx, CORE_ANCHOR)["status"], 0.0)
+
+    fx.remove(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1])
+    fx.tick(5)
+    check_close("power_core.press-unpowered", power(fx, PRESS_ANCHOR)["status"], 0.0)
+    check_close("power_core.status-after", power(fx, CORE_ANCHOR)["status"], 0.0)
+
+
 def test_power_leave(fx):
     """Breaking the shell takes the interior press off the core's power graph."""
     fx.reset(48, 48)

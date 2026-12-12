@@ -15,8 +15,13 @@ import mindustry.world.blocks.ItemSelection;
 import static mindustry.Vars.*;
 
 /**
- * A 1x1 port that buffers the items the structure produces and pushes them to
+ * A 1x1 port that buffers the items the core hands over and pushes them to
  * neighbouring blocks through an optional item filter.
+ *
+ * <p>The core owns the structure's cache and feeds this port from there (see
+ * {@link FactoryItemRouter#routeOutputs}); the port never reads a factory
+ * directly. A filter that does not name an item keeps that item in the core, so
+ * the port can only forward what the filter allows.
  *
  * <p>The filter is a single-item whitelist, the same shape as the vanilla
  * {@link mindustry.world.blocks.distribution.Sorter Sorter}: {@code config(Item)}

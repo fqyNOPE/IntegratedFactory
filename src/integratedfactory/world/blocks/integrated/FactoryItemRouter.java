@@ -12,9 +12,10 @@ import static mindustry.Vars.*;
 /**
  * Item routing for one formed integrated factory.
  *
- * <p>The core owns no conveyor-like buffer of its own: it moves items between
- * the ports and the factories of the structure it scanned. Three rules are
- * applied here and nowhere else:
+ * <p>The core is the single cache of the structure: it moves items between the
+ * ports and the factories of the structure it scanned, and the ports only ever
+ * forward what the core hands them. Four rules are applied here and nowhere
+ * else:
  *
  * <ul>
  * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls from every item
@@ -24,18 +25,22 @@ import static mindustry.Vars.*;
  * never dropped.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputItems} (or the single {@code outputItem}) of every
- * {@link GenericCrafter} in the interior and takes what that factory actually
- * holds. A port whose filter matches the item wins, an unfiltered port wins
- * next, and the core cache is the fallback; when the cache is full the item
- * stays in the factory.</li>
+ * {@link GenericCrafter} in the interior and moves what that factory holds into
+ * the core cache. When the cache is full the item stays in the factory.</li>
+ * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item per
+ * output port per tick out of the core cache: a port whose filter names the
+ * item wins, an unfiltered port wins next. An item no port accepts stays in the
+ * core, which is what makes the filtered ports a whitelist instead of a sink.</li>
  * <li>Nothing here pushes items out of the structure. An item output port does
  * that itself, in its own {@code updateTile()}.</li>
  * </ul>
  *
- * <p>Both directions depend on the scan, so a caller only routes while
- * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
- * between ticks: a structure that just formed or lost a factory is routed by
- * the next tick.
+ * <p>The caller drains the core into the ports before it collects new
+ * production, so a freshly produced item is always visible in the core first
+ * and only leaves it on the next tick. Both directions depend on the scan, so a
+ * caller only routes while {@link FactoryCore.FactoryCoreBuild#formed} is true,
+ * and nothing is cached between ticks: a structure that just formed or lost a
+ * factory is routed by the next tick.
  */
 public class FactoryItemRouter{
     /**
@@ -72,14 +77,12 @@ public class FactoryItemRouter{
         }
     }
 
-    /** Moves one produced item per factory into a port, or into the core cache. */
+    /** Moves one produced item per factory into the core cache; the ports drain it from there. */
     public static void collectOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
         Seq<Building> factories = interior(core);
         if(factories.isEmpty()) return;
-
-        Seq<ItemOutputPort.ItemOutputPortBuild> ports = outputPorts(core);
 
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
@@ -88,10 +91,38 @@ public class FactoryItemRouter{
             if(crafter.outputItems != null){
                 for(ItemStack output : crafter.outputItems){
                     //at most one item per factory per tick; the next tick reaches the next stack
-                    if(collect(core, ports, factory, output.item)) break;
+                    if(collect(core, factory, output.item)) break;
                 }
             }else if(crafter.outputItem != null){
-                collect(core, ports, factory, crafter.outputItem.item);
+                collect(core, factory, crafter.outputItem.item);
+            }
+        }
+    }
+
+    /**
+     * Moves one item per output port per tick out of the core cache. A port only
+     * receives an item its filter allows, so a filtered port is a whitelist for
+     * what leaves the core, and the item waits in the core otherwise.
+     */
+    public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
+        if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
+
+        Seq<ItemOutputPort.ItemOutputPortBuild> ports = outputPorts(core);
+        if(ports.isEmpty()) return;
+
+        //the filtered ports first: a matching filter must win over an unfiltered
+        //port even when that unfiltered port comes first in tile order
+        for(int i = 0; i < ports.size; i++){
+            ItemOutputPort.ItemOutputPortBuild port = ports.get(i);
+            if(port.filter != null) push(core, port, port.filter);
+        }
+
+        for(int i = 0; i < ports.size; i++){
+            ItemOutputPort.ItemOutputPortBuild port = ports.get(i);
+            if(port.filter != null) continue;
+
+            for(Item item : content.items()){
+                if(push(core, port, item)) break;
             }
         }
     }
@@ -147,36 +178,25 @@ public class FactoryItemRouter{
         return null;
     }
 
-    /** Puts one item into a matching port, an unfiltered port or the core cache, in that order. */
-    private static boolean collect(FactoryCore.FactoryCoreBuild core, Seq<ItemOutputPort.ItemOutputPortBuild> ports, Building factory, Item item){
+    /** Puts one item from the factory into the core cache; {@code false} when the cache is full. */
+    private static boolean collect(FactoryCore.FactoryCoreBuild core, Building factory, Item item){
         if(factory.items.get(item) <= 0) return false;
 
-        for(int i = 0; i < ports.size; i++){
-            ItemOutputPort.ItemOutputPortBuild port = ports.get(i);
-            if(port.filter == item && port.acceptItem(core, item)){
-                port.handleItem(core, item);
-                factory.removeStack(item, 1);
-                return true;
-            }
-        }
+        //the core counts each item kind, not its total, so one kind cannot fill the cache
+        if(core.items.get(item) >= core.block.itemCapacity) return false;
 
-        for(int i = 0; i < ports.size; i++){
-            ItemOutputPort.ItemOutputPortBuild port = ports.get(i);
-            if(port.filter == null && port.acceptItem(core, item)){
-                port.handleItem(core, item);
-                factory.removeStack(item, 1);
-                return true;
-            }
-        }
+        core.items.add(item, 1);
+        factory.removeStack(item, 1);
+        return true;
+    }
 
-        //no port can take it, so it waits in the core; if that is full it waits in the factory.
-        //The core counts each item kind, not its total, so one kind cannot fill the cache
-        if(core.items.get(item) < core.block.itemCapacity){
-            core.items.add(item, 1);
-            factory.removeStack(item, 1);
-            return true;
-        }
+    /** Moves one item from the core cache into the port, if that port's filter accepts it. */
+    private static boolean push(FactoryCore.FactoryCoreBuild core, ItemOutputPort.ItemOutputPortBuild port, Item item){
+        if(core.items.get(item) <= 0) return false;
+        if(!port.acceptItem(core, item)) return false;
 
-        return false;
+        core.items.remove(item, 1);
+        port.handleItem(core, item);
+        return true;
     }
 }

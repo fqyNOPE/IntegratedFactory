@@ -17,6 +17,7 @@ import mindustry.gen.Building;
 import mindustry.type.*;
 import mindustry.ui.fragments.BlockConfigFragment;
 import mindustry.world.*;
+import mindustry.world.blocks.ConstructBlock;
 
 /**
  * Client-side probe for the visual behaviour of an integrated factory.
@@ -49,6 +50,12 @@ import mindustry.world.*;
  * the probe proves the stall, removes the second core and proves the recovery
  * before taking a second screenshot. That second screenshot is the visual
  * evidence that the structure comes back after the extra core is gone.
+ *
+ * <p>A fifth, unpowered structure carries the power-node scene: the probe
+ * places a vanilla {@code power-node} three tiles away from its core, outside
+ * the shell band, through the player's own build path, and asserts that the
+ * node and the core end up in one power graph. That is the only way to observe
+ * the auto-link, because it runs inside {@code placed()}.
  */
 public final class VisualProbe{
     public static final String SCENARIO = "visual";
@@ -71,6 +78,15 @@ public final class VisualProbe{
     private static final int DUAL_PRESS_X = 6, DUAL_PRESS_Y = 6;
     /** The lone core that belongs to no structure. */
     private static final int DETACHED_CORE_X = 2, DETACHED_CORE_Y = MAP_HEIGHT - 22;
+    /** Lower-left tile of the structure that carries the power-node scene. */
+    private static final int NODE_STRUCTURE_X = 24, NODE_STRUCTURE_Y = 26, NODE_STRUCTURE_SIZE = 8;
+    /**
+     * The node is placed three tiles diagonally away from the core, outside the
+     * structure's two-tile shell band, so a laser has to cross empty ground to
+     * reach the core. Nothing is adjacent, which is the case the vanilla
+     * proximity rule cannot connect on its own.
+     */
+    private static final int NODE_X = 27, NODE_Y = 23;
 
     // The scene is static, so the ticks are only chosen to leave the client
     // enough frames for the core scan, the power graph update and the
@@ -79,6 +95,8 @@ public final class VisualProbe{
     private static final int TICK_DUAL_CORE = 40;
     private static final int TICK_DUAL_REMOVE = 55;
     private static final int TICK_DUAL_RECOVERED = 90;
+    private static final int TICK_NODE_PLACE = 110;
+    private static final int TICK_NODE_SETTLED = 130;
     private static final int TICK_FIRST_SCREENSHOT = 140;
     private static final int TICK_CONFIGURE = 160;
     private static final int TICK_SECOND_SCREENSHOT = 220;
@@ -207,6 +225,18 @@ public final class VisualProbe{
 
         //a lone core above the structures is the fourth display state: no frame at all
         place(tiles, DETACHED_CORE_X, DETACHED_CORE_Y, core);
+
+        //the power-node scene: a formed structure with no power of its own. The
+        //node is not placed here; the probe places it through the player's own
+        //build path, which is the only path that runs placed()
+        for(int dx = 0; dx < NODE_STRUCTURE_SIZE; dx++){
+            for(int dy = 0; dy < NODE_STRUCTURE_SIZE; dy++){
+                if(dx < 2 || dy < 2 || dx >= NODE_STRUCTURE_SIZE - 2 || dy >= NODE_STRUCTURE_SIZE - 2){
+                    place(tiles, NODE_STRUCTURE_X + dx, NODE_STRUCTURE_Y + dy, shell);
+                }
+            }
+        }
+        place(tiles, NODE_STRUCTURE_X, NODE_STRUCTURE_Y, core);
     }
 
     private static void place(Tiles tiles, int x, int y, Block block){
@@ -233,6 +263,10 @@ public final class VisualProbe{
         }else if(tick == TICK_DUAL_RECOVERED){
             checkDualCoreRecovered();
             screenshot("visual-dual-core-recovered");
+        }else if(tick == TICK_NODE_PLACE){
+            checkNodeScene();
+        }else if(tick == TICK_NODE_SETTLED){
+            checkNodeSettled();
         }else if(tick == TICK_FIRST_SCREENSHOT){
             checkCoreStates();
             checkFiltersCleared();
@@ -306,6 +340,79 @@ public final class VisualProbe{
     /** Removes the second core, including the whole 2x2 building. */
     private static void removeSecondCore(){
         Vars.world.tile(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y).remove();
+    }
+
+    /**
+     * The power-node scene: a node placed outside the shell band must auto-link
+     * to the core, exactly as it does for a vanilla powered factory.
+     *
+     * <p>The node is deliberately not placed with {@code Tile.setBlock}: that
+     * path creates the building but never calls {@code Building.placed()}, and
+     * the auto-link of a power node lives entirely inside
+     * {@code PowerNodeBuild.placed()}. The probe therefore starts the place
+     * through {@link Build#beginPlace} (the player's entry point) and finishes
+     * it with {@link ConstructBlock#constructed} (the call every finished
+     * construction makes). Both run the server-side code on this client,
+     * because a singleplayer client is its own server.
+     */
+    private static void checkNodeScene(){
+        FactoryCore.FactoryCoreBuild core = nodeCore();
+        require(core.formed, "node-core-formed", "formed=" + core.formed);
+        require(core.power != null, "node-core-power", core.power == null ? "null" : "power-module");
+        require(Vars.world.build(NODE_X, NODE_Y) == null, "node-absent-before", NODE_X + "," + NODE_Y);
+
+        placeByPlayer(requireBlock("power-node"), NODE_X, NODE_Y, Team.sharded);
+
+        Building node = Vars.world.build(NODE_X, NODE_Y);
+        require(node != null && node.power != null, "node-placed", NODE_X + "," + NODE_Y);
+        require("power-node".equals(node.block.name), "node-block", node.block.name);
+        checkNodeLink(core, node, "node-autolink");
+    }
+
+    /** The auto-link must survive the core's own power graph rebuild on later frames. */
+    private static void checkNodeSettled(){
+        FactoryCore.FactoryCoreBuild core = nodeCore();
+        Building node = buildAt(NODE_X, NODE_Y, Building.class, "power-node");
+        require("power-node".equals(node.block.name), "node-settled-block", node.block.name);
+        checkNodeLink(core, node, "node-autolink-settled");
+    }
+
+    /** Both ends must name the other and share one graph; the core must stay at zero output. */
+    private static void checkNodeLink(FactoryCore.FactoryCoreBuild core, Building node, String label){
+        require(node.power.links.contains(core.pos()), label + "-link", "links=" + node.power.links);
+        require(core.power.links.contains(node.pos()), label + "-back-link", "links=" + core.power.links);
+        require(node.power.graph == core.power.graph, label,
+            "core=" + System.identityHashCode(core.power.graph) + " node=" + System.identityHashCode(node.power.graph));
+        require(core.power.graph.getLastPowerProduced() <= 0.001f, label + "-neutral",
+            "produced=" + core.power.graph.getLastPowerProduced());
+    }
+
+    /** The core of the power-node scene. */
+    private static FactoryCore.FactoryCoreBuild nodeCore(){
+        return buildAt(NODE_STRUCTURE_X, NODE_STRUCTURE_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-node");
+    }
+
+    /**
+     * Places a block through the game's own placement path, so that
+     * {@code placed()} runs. The probe must not call {@code placed()} by hand,
+     * and {@code Tile.setBlock} does not call it at all.
+     */
+    private static void placeByPlayer(Block block, int x, int y, Team team){
+        require(!Vars.headless, "placement-client", Vars.headless);
+        require(Vars.net.server() || !Vars.net.active(), "placement-local-server", "active=" + Vars.net.active());
+        require(Build.validPlace(block, team, x, y, 0), "placement-valid", block.name + "@" + x + "," + y);
+
+        //the player's entry point: starts a construction on the tile
+        Build.beginPlace(null, block, team, x, y, 0, null);
+        Tile tile = Vars.world.tile(x, y);
+        require(tile.build instanceof ConstructBlock.ConstructBuild, "placement-construct",
+            tile.build == null ? "null" : tile.build.block.name);
+
+        //the call a finished construction makes: it fires the build event and
+        //runs placed() on the real building
+        ConstructBlock.constructed(tile, block, null, (byte)0, team, null);
+        require(tile.build != null && tile.build.block == block, "placement-finished",
+            tile.build == null ? "null" : tile.build.block.name);
     }
 
     private static float pressStatus(){
