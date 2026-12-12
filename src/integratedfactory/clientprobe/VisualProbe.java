@@ -1,0 +1,389 @@
+package integratedfactory.clientprobe;
+
+import arc.*;
+import arc.scene.*;
+import arc.scene.ui.*;
+import arc.scene.ui.layout.*;
+import arc.struct.Seq;
+import arc.util.*;
+import integratedfactory.world.blocks.integrated.*;
+import mindustry.ClientLauncher;
+import mindustry.Vars;
+import mindustry.content.*;
+import mindustry.ctype.UnlockableContent;
+import mindustry.game.EventType.Trigger;
+import mindustry.game.*;
+import mindustry.gen.Building;
+import mindustry.type.*;
+import mindustry.ui.fragments.BlockConfigFragment;
+import mindustry.world.*;
+
+/**
+ * Client-side probe for the visual behaviour of an integrated factory.
+ *
+ * <p>The headless fixture cannot see these interfaces: the core's state bar and
+ * the ports' filter icons only exist while the client renders, and the filter
+ * selection panel is an Arc scene table that only exists in the client process.
+ * This class therefore builds one deterministic scene in the real desktop
+ * client, writes the assertions as {@code [probe] CHECK <label> PASS ...} log
+ * lines, takes two in-game screenshots through
+ * {@link mindustry.core.Renderer#takeMapScreenshot()} and finishes with the
+ * {@code state=COMPLETE} marker. The runner
+ * ({@code verification/lib/client_visual.py}) only starts the process, waits
+ * for the markers and validates the PNGs; all scene logic lives here.
+ *
+ * <p>{@link #install()} is a no-op unless the {@code mod.probe.scenario}
+ * system property is set, so a normal game and the headless harness never run
+ * this class. The scenario is {@code visual}.
+ *
+ * <p>Scene: three 14x14 integrated factories side by side on one 48x20 map.
+ * The left one is formed and has a vanilla {@code power-source} against the
+ * core, the middle one is formed but has no power source, the right one has a
+ * missing shell tile in its band. Each holds the four port types and one
+ * vanilla {@code multi-press} in its interior. A lone core above them belongs
+ * to no frame, which is the fourth core state of the spec.
+ */
+public final class VisualProbe{
+    public static final String SCENARIO = "visual";
+
+    private static final String SCENARIO_PROPERTY = "mod.probe.scenario";
+    private static final String SCREENSHOT_PROPERTY = "mod.probe.screenshot";
+
+    private static final int MAP_WIDTH = 48, MAP_HEIGHT = 20;
+    /** Outer size of each structure; the spec allows 8..16 tiles. */
+    private static final int STRUCTURE_SIZE = 14;
+    /** Lower-left tile of each structure, left to right. */
+    private static final int[][] ORIGINS = {{2, 2}, {18, 2}, {34, 2}};
+    /** Port offsets inside a structure, on its bottom band. */
+    private static final int OFFSET_ITEM_INPUT = 4, OFFSET_ITEM_OUTPUT = 5,
+        OFFSET_LIQUID_INPUT = 6, OFFSET_LIQUID_OUTPUT = 7;
+
+    // The scene is static, so the ticks are only chosen to leave the client
+    // enough frames for the core scan, the power graph update and the
+    // asynchronous screenshot write between the two screenshots.
+    private static final int TICK_FIRST_SCREENSHOT = 45;
+    private static final int TICK_CONFIGURE = 60;
+    private static final int TICK_SECOND_SCREENSHOT = 120;
+    private static final int TICK_FINISH = 150;
+    private static final int TICK_TIMEOUT = 1800;
+
+    private static boolean installed, running, finished;
+    private static String scenario;
+    private static int tick;
+
+    private VisualProbe(){
+    }
+
+    /** Installs the probe when a scenario was requested; safe to call in headless mode. */
+    public static void install(){
+        scenario = System.getProperty(SCENARIO_PROPERTY);
+        if(scenario == null || installed) return;
+        installed = true;
+
+        if(Vars.headless){
+            //the headless harness asserts the same logic through its own command channel
+            Log.info("[probe] scenario=@ skipped=headless", scenario);
+            return;
+        }
+
+        ClientLauncher.runOnClientLoad(() -> Core.app.post(() -> {
+            try{
+                require(SCENARIO.equals(scenario), "known-scenario", scenario);
+                setupWorld();
+                Time.setDeltaProvider(() -> 1f);
+                running = true;
+                Log.info("[probe] scenario=@ state=READY", scenario);
+            }catch(Throwable error){
+                fail(error);
+            }
+        }));
+
+        Events.run(Trigger.update, () -> {
+            if(!running || finished) return;
+            try{
+                if(!Vars.state.isPlaying()) throw new AssertionError("playing actual=" + Vars.state.getState());
+                if(++tick > TICK_TIMEOUT) throw new AssertionError("scenario timeout tick=" + tick);
+                updateScenario();
+            }catch(Throwable error){
+                fail(error);
+            }
+        });
+    }
+
+    // -- scene ------------------------------------------------------------
+
+    private static void setupWorld(){
+        Vars.logic.reset();
+
+        Rules rules = new Rules();
+        Gamemode.sandbox.apply(rules);
+        rules.waves = false;
+        rules.waveTimer = false;
+        rules.canGameOver = false;
+        rules.fog = false;
+        rules.defaultTeam = Team.sharded;
+        Vars.state.rules = rules;
+
+        Vars.world.loadGenerator(MAP_WIDTH, MAP_HEIGHT, VisualProbe::buildWorld);
+        Vars.logic.play();
+
+        require(Vars.state.isPlaying(), "playing", Vars.state.getState());
+        require(Vars.world.width() == MAP_WIDTH && Vars.world.height() == MAP_HEIGHT, "map-size",
+            Vars.world.width() + "x" + Vars.world.height());
+    }
+
+    private static void buildWorld(Tiles tiles){
+        Block shell = requireBlock("integrated-factory-integrated-shell");
+        Block core = requireBlock("integrated-factory-factory-core");
+        Block itemInput = requireBlock("integrated-factory-item-input-port");
+        Block itemOutput = requireBlock("integrated-factory-item-output-port");
+        Block liquidInput = requireBlock("integrated-factory-liquid-input-port");
+        Block liquidOutput = requireBlock("integrated-factory-liquid-output-port");
+        Block factory = Vars.content.block("multi-press");
+        Block source = Vars.content.block("power-source");
+        require(factory != null && source != null, "vanilla-blocks", factory == null ? "multi-press" : "power-source");
+
+        for(int y = 0; y < MAP_HEIGHT; y++){
+            for(int x = 0; x < MAP_WIDTH; x++){
+                tiles.set(x, y, new Tile(x, y, Blocks.stone, Blocks.air, Blocks.air));
+            }
+        }
+
+        for(int[] origin : ORIGINS){
+            int ox = origin[0], oy = origin[1];
+            for(int dx = 0; dx < STRUCTURE_SIZE; dx++){
+                for(int dy = 0; dy < STRUCTURE_SIZE; dy++){
+                    if(dx < 2 || dy < 2 || dx >= STRUCTURE_SIZE - 2 || dy >= STRUCTURE_SIZE - 2){
+                        place(tiles, ox + dx, oy + dy, shell);
+                    }
+                }
+            }
+
+            //the core is 2x2 and anchored on its lower-left tile, fully inside the band
+            place(tiles, ox, oy, core);
+            place(tiles, ox + OFFSET_ITEM_INPUT, oy, itemInput);
+            place(tiles, ox + OFFSET_ITEM_OUTPUT, oy, itemOutput);
+            place(tiles, ox + OFFSET_LIQUID_INPUT, oy, liquidInput);
+            place(tiles, ox + OFFSET_LIQUID_OUTPUT, oy, liquidOutput);
+            //a vanilla 3x3 factory in the interior proves the frame is a real structure
+            place(tiles, ox + 6, oy + 6, factory);
+        }
+
+        //the right structure has one band tile missing, so its core reports a frame gap
+        tiles.get(ORIGINS[2][0] + STRUCTURE_SIZE - 1, ORIGINS[2][1]).setBlock(Blocks.air);
+        //only the left structure gets a power source, so the middle core stays unpowered
+        place(tiles, ORIGINS[0][0] - 1, ORIGINS[0][1], source);
+        //a lone core above the structures is the fourth display state: no frame at all
+        place(tiles, ORIGINS[0][0], MAP_HEIGHT - 3, core);
+    }
+
+    private static void place(Tiles tiles, int x, int y, Block block){
+        tiles.get(x, y).setBlock(block, Team.sharded);
+    }
+
+    private static Block requireBlock(String name){
+        Block block = Vars.content.block(name);
+        require(block != null, "mod-block", name);
+        return block;
+    }
+
+    // -- assertions -------------------------------------------------------
+
+    private static void updateScenario(){
+        if(tick == TICK_FIRST_SCREENSHOT){
+            checkCoreStates();
+            checkFiltersCleared();
+            screenshot("visual-status-empty-filter");
+        }else if(tick == TICK_CONFIGURE){
+            checkFilterPanels();
+            applyFilters();
+        }else if(tick == TICK_SECOND_SCREENSHOT){
+            checkFiltersApplied();
+            screenshot("visual-status-filtered");
+        }else if(tick == TICK_FINISH){
+            pass();
+        }
+    }
+
+    /** Asserts the four core states the bar distinguishes and their reasons. */
+    private static void checkCoreStates(){
+        FactoryCore.FactoryCoreBuild powered = core(0);
+        FactoryCore.FactoryCoreBuild unpowered = core(1);
+        FactoryCore.FactoryCoreBuild failed = core(2);
+
+        require(powered.formed && powered.powered(), "core-formed-powered",
+            "formed=" + powered.formed + " powered=" + powered.powered());
+        require(unpowered.formed && !unpowered.powered(), "core-formed-unpowered",
+            "formed=" + unpowered.formed + " powered=" + unpowered.powered());
+        require(!failed.formed && failed.failReason == FactoryStructure.FailReason.FRAME_GAP, "core-unformed",
+            "formed=" + failed.formed + " reason=" + failed.failReason);
+
+        //the fourth state of the spec: a core that belongs to no frame at all
+        FactoryCore.FactoryCoreBuild detached = buildAt(ORIGINS[0][0], MAP_HEIGHT - 3,
+            FactoryCore.FactoryCoreBuild.class, "factory-core-detached");
+        require(!detached.formed && detached.failReason == FactoryStructure.FailReason.CORE_OFF_FRAME,
+            "core-detached", "formed=" + detached.formed + " reason=" + detached.failReason);
+    }
+
+    /** An unconfigured output port must show the cross marker. */
+    private static void checkFiltersCleared(){
+        require(itemOutput(0).filter == null, "filter-icons-empty",
+            "item=" + name(itemOutput(0).filter) + " liquid=" + name(liquidOutput(0).filter));
+        require(liquidOutput(0).filter == null, "filter-icons-empty-liquid", name(liquidOutput(0).filter));
+    }
+
+    /**
+     * The port panel lists what the vanilla selection table offers in this
+     * world: every unlocked item of the current planet, except the ones the
+     * game hides from content selection. Counting the panel's item buttons is
+     * the only way to observe the table, because it never enters a stage here.
+     */
+    private static void checkFilterPanels(){
+        ItemOutputPort.ItemOutputPortBuild itemPort = itemOutput(0);
+        LiquidOutputPort.LiquidOutputPortBuild liquidPort = liquidOutput(0);
+
+        //opening the panel is what a player does by tapping the port; the fragment
+        //calls buildConfiguration, so this is the same entry point as the count below
+        BlockConfigFragment config = Vars.control.input.config;
+        config.showConfig(itemPort);
+        require(config.isShown() && config.getSelected() == itemPort, "filter-panel-items",
+            config.isShown() ? "shown" : "hidden");
+        config.hideConfig();
+        config.showConfig(liquidPort);
+        require(config.isShown() && config.getSelected() == liquidPort, "filter-panel-liquids",
+            config.isShown() ? "shown" : "hidden");
+        config.hideConfig();
+
+        Table itemTable = new Table();
+        itemPort.buildConfiguration(itemTable);
+        int itemRows = countButtons(itemTable);
+        int itemTotal = Vars.content.items().size;
+        int itemHidden = Vars.content.items().count(Item::isHidden);
+        int itemOffPlanet = Vars.content.items().count(
+            entry -> !entry.isHidden() && !entry.isOnPlanet(Vars.state.getPlanet()));
+        int itemExpected = selectableCount(Vars.content.items());
+        requireRows(itemRows == itemExpected, "filter-ui-items", itemRows, itemExpected, itemTotal, itemHidden,
+            itemOffPlanet);
+        //the vanilla table skips hidden content and content of other planets; the
+        //accounting keeps that difference visible instead of hiding it in the count
+        require(itemRows + itemHidden + itemOffPlanet == itemTotal, "filter-ui-items-accounted",
+            itemRows + "+" + itemHidden + "+" + itemOffPlanet + " total=" + itemTotal);
+
+        Table liquidTable = new Table();
+        liquidPort.buildConfiguration(liquidTable);
+        int liquidRows = countButtons(liquidTable);
+        int liquidTotal = Vars.content.liquids().size;
+        int liquidHidden = Vars.content.liquids().count(Liquid::isHidden);
+        int liquidOffPlanet = Vars.content.liquids().count(
+            entry -> !entry.isHidden() && !entry.isOnPlanet(Vars.state.getPlanet()));
+        int liquidExpected = selectableCount(Vars.content.liquids());
+        requireRows(liquidRows == liquidExpected, "filter-ui-liquids", liquidRows, liquidExpected, liquidTotal,
+            liquidHidden, liquidOffPlanet);
+        require(liquidRows + liquidHidden + liquidOffPlanet == liquidTotal, "filter-ui-liquids-accounted",
+            liquidRows + "+" + liquidHidden + "+" + liquidOffPlanet + " total=" + liquidTotal);
+    }
+
+    /** Applies a selection over the same config channel the panel uses, then clears it again. */
+    private static void applyFilters(){
+        ItemOutputPort.ItemOutputPortBuild itemPort = itemOutput(0);
+        LiquidOutputPort.LiquidOutputPortBuild liquidPort = liquidOutput(0);
+
+        itemPort.configureAny(Items.copper);
+        require(itemPort.config() == Items.copper, "filter-applied", name(itemPort.config()));
+        liquidPort.configureAny(Liquids.water);
+        require(liquidPort.config() == Liquids.water, "filter-applied-liquid", name(liquidPort.config()));
+
+        //a cleared filter is the second filter state the icon code has to draw
+        itemPort.configureAny(null);
+        require(itemPort.config() == null, "filter-cleared", name(itemPort.config()));
+        itemPort.configureAny(Items.copper);
+        require(itemPort.config() == Items.copper, "filter-reapplied", name(itemPort.config()));
+    }
+
+    /** The configured icons are the ones the second screenshot must render. */
+    private static void checkFiltersApplied(){
+        require(itemOutput(0).filter == Items.copper, "filter-icons-configured", name(itemOutput(0).filter));
+        require(liquidOutput(0).filter == Liquids.water, "filter-icons-configured-liquid",
+            name(liquidOutput(0).filter));
+    }
+
+    // -- helpers ----------------------------------------------------------
+
+    private static FactoryCore.FactoryCoreBuild core(int index){
+        return buildAt(ORIGINS[index][0], ORIGINS[index][1], FactoryCore.FactoryCoreBuild.class, "factory-core");
+    }
+
+    private static ItemOutputPort.ItemOutputPortBuild itemOutput(int index){
+        return buildAt(ORIGINS[index][0] + OFFSET_ITEM_OUTPUT, ORIGINS[index][1],
+            ItemOutputPort.ItemOutputPortBuild.class, "item-output-port");
+    }
+
+    private static LiquidOutputPort.LiquidOutputPortBuild liquidOutput(int index){
+        return buildAt(ORIGINS[index][0] + OFFSET_LIQUID_OUTPUT, ORIGINS[index][1],
+            LiquidOutputPort.LiquidOutputPortBuild.class, "liquid-output-port");
+    }
+
+    private static <T extends Building> T buildAt(int x, int y, Class<T> type, String label){
+        Building build = Vars.world.build(x, y);
+        require(build != null, label + "-exists", x + "," + y);
+        require(type.isInstance(build), label + "-type", build.block.name);
+        return type.cast(build);
+    }
+
+    private static int selectableCount(Seq<? extends UnlockableContent> entries){
+        int count = 0;
+        for(UnlockableContent entry : entries){
+            if(entry.unlockedNow() && entry.isOnPlanet(Vars.state.getPlanet()) && !entry.isHidden()){
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private static int countButtons(Element element){
+        int count = element instanceof ImageButton ? 1 : 0;
+        if(element instanceof Group group){
+            for(Element child : group.getChildren()){
+                count += countButtons(child);
+            }
+        }
+        return count;
+    }
+
+    private static void screenshot(String label){
+        require(!Vars.headless && Vars.renderer != null, "renderer", Vars.renderer);
+        require(Boolean.getBoolean(SCREENSHOT_PROPERTY), "screenshot-enabled", SCREENSHOT_PROPERTY);
+        Log.info("[probe] ACTION screenshot=@ tick=@", label, tick);
+        //the PNG write is asynchronous; the runner waits for the file before it accepts it
+        Vars.renderer.takeMapScreenshot();
+    }
+
+    private static void pass(){
+        finished = true;
+        running = false;
+        Log.info("[probe] scenario=@ state=COMPLETE tick=@", scenario, tick);
+        //the client stays alive for the asynchronous screenshot write; the runner owns shutdown
+    }
+
+    private static void fail(Throwable error){
+        finished = true;
+        running = false;
+        Log.err("[probe] state=FAILED scenario=" + scenario + " tick=" + tick, error);
+    }
+
+    private static String name(UnlockableContent content){
+        return content == null ? "null" : content.name;
+    }
+
+    private static void require(boolean condition, String label, Object actual){
+        if(!condition) throw new AssertionError(label + " actual=" + actual);
+        Log.info("[probe] CHECK @ PASS actual=@", label, actual);
+    }
+
+    private static void requireRows(boolean condition, String label, int rows, int expected, int total, int hidden,
+        int offPlanet){
+        if(!condition) throw new AssertionError(label + " actual=" + rows + " expected=" + expected);
+        Log.info("[probe] CHECK @ PASS actual=@ expected=@ content-total=@ hidden=@ off-planet=@",
+            label, rows, expected, total, hidden, offPlanet);
+    }
+}

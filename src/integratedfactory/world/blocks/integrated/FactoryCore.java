@@ -1,7 +1,12 @@
 package integratedfactory.world.blocks.integrated;
 
+import arc.graphics.Color;
+import arc.graphics.g2d.Draw;
+import arc.graphics.g2d.Fill;
 import arc.struct.*;
 import mindustry.gen.Building;
+import mindustry.graphics.Layer;
+import mindustry.graphics.Pal;
 import mindustry.world.Block;
 
 import static mindustry.Vars.*;
@@ -112,6 +117,44 @@ public class FactoryCore extends Block{
                 FactoryPower.addInside(out, this, boundsX, boundsY, boundsWidth, boundsHeight);
             }
             return out;
+        }
+
+        /**
+         * Whether this core's power graph currently carries power: a producer
+         * is feeding it, or a battery holds a charge. The core itself neither
+         * produces nor consumes power, so its own {@code power.status} says
+         * nothing; the graph's last produced amount does.
+         */
+        public boolean powered(){
+            return power != null && (power.graph.getLastScaledPowerIn() > 0.001f || power.graph.getLastPowerStored() > 0.001f);
+        }
+
+        /**
+         * Colour of the state bar: green formed and powered, amber formed but
+         * unpowered, red for a broken frame and grey for a core that is not in
+         * a frame at all.
+         */
+        public Color stateColor(){
+            if(formed) return powered() ? Pal.heal : Pal.accent;
+            return failReason == FactoryStructure.FailReason.CORE_OFF_FRAME ? Pal.darkerMetal : Pal.remove;
+        }
+
+        @Override
+        public void draw(){
+            super.draw();
+
+            //the block sprite is opaque, so the state is a bar over its bottom edge;
+            //the dark backing keeps the colour readable on every sprite
+            float barWidth = size * tilesize - 4f;
+            float barY = y - size * tilesize / 2f + 4f;
+            float previousZ = Draw.z();
+            Draw.z(Layer.power + 1);
+            Draw.color(Pal.darkestMetal);
+            Fill.rect(x, barY, barWidth + 2f, 6f);
+            Draw.color(stateColor());
+            Fill.rect(x, barY, barWidth, 4f);
+            Draw.z(previousZ);
+            Draw.reset();
         }
     }
 }

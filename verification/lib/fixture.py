@@ -70,7 +70,8 @@ def _tool(name):
     return path
 
 
-def _read_init_dir():
+def read_init_dir():
+    """Returns the local ``mindustry-init`` resource pool from the ignored config file."""
     config = REPO / ".mindustry-init" / "config.properties"
     if not config.is_file():
         raise FixtureError(f"missing {config}; run mindustry-init for this machine first")
@@ -83,7 +84,8 @@ def _read_init_dir():
     raise FixtureError(f"no mindustryInitDir in {config}")
 
 
-def _mindustry_version():
+def mindustry_version():
+    """Returns the ``mindustryVersion`` declared in ``build.gradle``."""
     build_file = REPO / "build.gradle"
     match = re.search(r'mindustryVersion\s*=\s*"([^"]+)"', build_file.read_text(encoding="utf-8"))
     if match is None:
@@ -183,8 +185,8 @@ class Fixture:
         return False
 
     def start(self):
-        init_dir = _read_init_dir()
-        version = _mindustry_version()
+        init_dir = read_init_dir()
+        version = mindustry_version()
         pool = init_dir / "dependencies" / version
         server_jar = pool / "server-release.jar"
         dependency_jar = pool / "dependencies.jar"

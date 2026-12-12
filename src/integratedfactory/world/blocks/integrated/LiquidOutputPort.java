@@ -1,9 +1,13 @@
 package integratedfactory.world.blocks.integrated;
 
+import arc.Core;
+import arc.graphics.g2d.Draw;
+import arc.graphics.g2d.Fill;
 import arc.scene.ui.layout.Table;
 import arc.util.*;
 import arc.util.io.*;
 import mindustry.gen.Building;
+import mindustry.graphics.Pal;
 import mindustry.type.Liquid;
 import mindustry.world.Block;
 import mindustry.world.blocks.ItemSelection;
@@ -91,7 +95,25 @@ public class LiquidOutputPort extends Block{
         }
 
         @Override
+        public void draw(){
+            super.draw();
+
+            if(filter == null){
+                //the vanilla sorter marks an unset filter with the cross overlay
+                Draw.rect("cross-full", x, y);
+            }else{
+                //an inset square keeps the port's own sprite readable around the icon
+                Draw.color(Pal.darkerMetal);
+                Fill.square(x, y, tilesize / 2f - 1.4f);
+                Draw.color(filter.color);
+                Fill.square(x, y, tilesize / 2f - 2f);
+                Draw.color();
+            }
+        }
+
+        @Override
         public void buildConfiguration(Table table){
+            table.add(Core.bundle.get("integrated-factory-filter-liquid")).color(Pal.accent).left().padBottom(4f).row();
             ItemSelection.buildTable(LiquidOutputPort.this, table, content.liquids(), () -> filter, this::configure, selectionRows, selectionColumns);
         }
 
