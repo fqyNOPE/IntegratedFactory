@@ -30,18 +30,27 @@ core above them belongs to no frame, the fourth core state of the spec. It
 takes two screenshots of that scene, one before and one after the output ports
 get a filter, so both filter states (cross marker and colour icon) are captured.
 
+A fourth structure below the row is the AC-16 scene: one core and a powered
+interior press first, then a second core is added in the interior, which makes
+both cores unformed and cuts the press off the core's power graph. The probe
+asserts that stall, removes the second core and asserts the recovery, taking a
+screenshot of each state. That is the game screenshot AC-16 asks for.
+
     python verification/run.py visual
 
-must exit 0 and print ``PASS visual_status`` and ``PASS visual_filter_ui``.
-Before the probe and the draw code existed, the same command exited 1 because
-the mod JAR did not contain the probe class.
+must exit 0 and print ``PASS visual_dual_core``, ``PASS visual_status`` and
+``PASS visual_filter_ui``. Before the probe and the draw code existed, the same
+command exited 1 because the mod JAR did not contain the probe class.
 """
 
 from verification.lib import checks, client_visual
 
 # screenshot labels the probe announces, in order
+DUAL_FAILED_SHOT = "visual-dual-core-failed"
+DUAL_RECOVERED_SHOT = "visual-dual-core-recovered"
 STATUS_SHOT = "visual-status-empty-filter"
 FILTER_SHOT = "visual-status-filtered"
+SHOT_ORDER = [DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT, STATUS_SHOT, FILTER_SHOT]
 
 # probe-side CHECK labels this task requires
 PROBE_CHECKS = (
@@ -49,6 +58,14 @@ PROBE_CHECKS = (
     "core-formed-unpowered",
     "core-unformed",
     "core-detached",
+    "dual-core-formed",
+    "dual-core-press-powered",
+    "dual-core-first-unformed",
+    "dual-core-second-unformed",
+    "dual-core-press-stalled",
+    "dual-core-recovered",
+    "dual-core-recovered-powered",
+    "dual-core-press-restored",
     "filter-icons-empty",
     "filter-icons-empty-liquid",
     "filter-icons-configured",
@@ -102,7 +119,7 @@ def test_visual_status(fx):
         print(f"SCREENSHOT {shot.label} {shot.path} {shot.width}x{shot.height} {shot.size} bytes colours={shot.colors}")
 
     labels = [shot.label for shot in result.screenshots]
-    checks.check("visual_status", labels, [STATUS_SHOT, FILTER_SHOT])
+    checks.check("visual_status", labels, SHOT_ORDER)
 
 
 def test_visual_filter_ui(fx):
@@ -130,3 +147,39 @@ def test_visual_filter_ui(fx):
     )
     print(f"CLIENT LOG {result.log_path}")
     checks.check("visual_filter_ui", items.get("actual"), items.get("expected"))
+
+
+def test_visual_dual_core(fx):
+    """AC-16: a second core stalls the interior factory; removing it recovers both."""
+    result = probe()
+
+    for label in (
+        "dual-core-formed",
+        "dual-core-press-powered",
+        "dual-core-first-unformed",
+        "dual-core-second-unformed",
+        "dual-core-press-stalled",
+        "dual-core-recovered",
+        "dual-core-recovered-powered",
+        "dual-core-press-restored",
+    ):
+        checks.check_true(f"visual_dual_core.probe.{label}", result.passed(label))
+
+    shots = {shot.label: shot for shot in result.screenshots}
+    for label in (DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT):
+        shot = shots.get(label)
+        if shot is None:
+            raise checks.CheckFailed(
+                f"visual_dual_core.{label}: screenshot missing, actual labels {sorted(shots)}"
+            )
+        checks.check_true(f"visual_dual_core.{label}.bytes", shot.size > 0)
+        checks.check_true(f"visual_dual_core.{label}.dimensions", shot.width > 0 and shot.height > 0)
+        checks.check_true(
+            f"visual_dual_core.{label}.colours",
+            shot.colors >= client_visual.SCREENSHOT_MIN_COLORS,
+        )
+        print(f"SCREENSHOT {shot.label} {shot.path} {shot.width}x{shot.height} {shot.size} bytes colours={shot.colors}")
+
+    checks.check("visual_dual_core", [DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT],
+                 [shot.label for shot in result.screenshots
+                  if shot.label in (DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT)])

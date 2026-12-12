@@ -165,3 +165,6 @@ android/libs/
 
 ## Local scratch drafts (issue bodies, probe logs)
 /.scratch/
+
+## Verification run artifacts
+/verification/runs/

@@ -1,0 +1,134 @@
+"""A saved integrated factory reloads with the same observable state (AC-13).
+
+AC-13 saves the map and reloads it: the core must still be formed, the cached
+item and liquid amounts must be the same, and the output ports' filter values
+must survive. The case observes that through the game's own save writer and
+reader, not through a copy of the fixture's state:
+
+1. build the 8x8 structure with an item input port, an item output port and a
+   liquid output port, all on the top band;
+2. advance one tick so the core scans the structure, seed the core cache and
+   the port caches, and configure both output-port filters;
+3. snapshot the state, write ``verification.msav`` with ``SaveIO.write``;
+4. reload it with ``SaveIO.load`` and start play again;
+5. advance the ticks the first scan needs, then compare every observable with
+   the snapshot from step 3.
+
+The structure deliberately has no interior factory: this case is about the
+save/load round trip, and an empty interior keeps routing from moving items
+between the two snapshots.
+
+    python verification/run.py reload
+
+Each ``check`` line names one field and its expected value; a mismatch prints
+the expected and the actual value.
+"""
+
+from verification.lib.checks import check, check_close, check_true
+
+PREFIX = "integrated-factory-"
+
+SHELL = PREFIX + "integrated-shell"
+CORE = PREFIX + "factory-core"
+ITEM_INPUT = PREFIX + "item-input-port"
+ITEM_OUTPUT = PREFIX + "item-output-port"
+LIQUID_OUTPUT = PREFIX + "liquid-output-port"
+
+# 8x8 structure with a two-tile-thick frame, the layout of structure.py
+BAND = 2
+SIZE = 8
+ORIGIN = (4, 4)
+CORE_ANCHOR = (4, 7)
+# ports replace shells of the top band, which keeps the frame closed
+ITEM_INPUT_ANCHOR = (6, 4)
+ITEM_OUTPUT_ANCHOR = (9, 4)
+LIQUID_OUTPUT_ANCHOR = (11, 4)
+
+# the state the save must carry: core cache, port caches and both filters
+CORE_ITEMS = {"copper": 42, "surge-alloy": 7}
+CORE_LIQUIDS = {"water": 33.5}
+ITEM_PORT_ITEMS = {"silicon": 4}
+LIQUID_PORT_LIQUIDS = {"ozone": 12.5}
+ITEM_FILTER = "silicon"
+LIQUID_FILTER = "ozone"
+
+STATE_FIELDS = ("formed", "failReason")
+FILTER_FIELD = ("filter",)
+
+
+def build_structure(fx):
+    """Places the 8x8 frame, the core and the three ports on the top band."""
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(ITEM_INPUT_ANCHOR[0], ITEM_INPUT_ANCHOR[1], ITEM_INPUT)
+    fx.place(ITEM_OUTPUT_ANCHOR[0], ITEM_OUTPUT_ANCHOR[1], ITEM_OUTPUT)
+    fx.place(LIQUID_OUTPUT_ANCHOR[0], LIQUID_OUTPUT_ANCHOR[1], LIQUID_OUTPUT)
+
+    # the scan is driven by world.tileChanges, so it needs one tick
+    fx.tick(1)
+
+
+def snapshot(fx):
+    """Returns the observable state AC-13 compares across the save round trip."""
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=STATE_FIELDS)
+    item_port = fx.building(ITEM_OUTPUT_ANCHOR[0], ITEM_OUTPUT_ANCHOR[1], fields=FILTER_FIELD)
+    liquid_port = fx.building(LIQUID_OUTPUT_ANCHOR[0], LIQUID_OUTPUT_ANCHOR[1], fields=FILTER_FIELD)
+    return {
+        "formed": core["fields"]["formed"],
+        "failReason": core["fields"]["failReason"],
+        "coreItems": dict(core.get("items") or {}),
+        "coreItemsTotal": core.get("itemsTotal", 0),
+        "coreLiquids": dict(core.get("liquids") or {}),
+        "itemFilter": item_port["fields"]["filter"],
+        "itemPortItems": dict(item_port.get("items") or {}),
+        "liquidFilter": liquid_port["fields"]["filter"],
+        "liquidPortLiquids": dict(liquid_port.get("liquids") or {}),
+    }
+
+
+def test_save_reload(fx):
+    """Saves and reloads a formed structure and compares every observable field."""
+    fx.reset(48, 48)
+    build_structure(fx)
+
+    before_scan = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=STATE_FIELDS)["fields"]
+    check("reload.formed-before-save", before_scan["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items=CORE_ITEMS, liquids=CORE_LIQUIDS)
+    fx.set(ITEM_OUTPUT_ANCHOR[0], ITEM_OUTPUT_ANCHOR[1], items=ITEM_PORT_ITEMS)
+    fx.set(LIQUID_OUTPUT_ANCHOR[0], LIQUID_OUTPUT_ANCHOR[1], liquids=LIQUID_PORT_LIQUIDS)
+    fx.config(ITEM_OUTPUT_ANCHOR[0], ITEM_OUTPUT_ANCHOR[1], ITEM_FILTER)
+    fx.config(LIQUID_OUTPUT_ANCHOR[0], LIQUID_OUTPUT_ANCHOR[1], LIQUID_FILTER, kind="liquid")
+
+    # let one tick run so the snapshot is the steady state, not a half-applied one
+    fx.tick(1)
+    before = snapshot(fx)
+    check("reload.before-items-total", before["coreItemsTotal"], sum(CORE_ITEMS.values()))
+
+    saved = fx.save()
+    check_true("reload.save-written", saved["size"] > 0)
+
+    loaded = fx.load()
+    check("reload.load-state", loaded["state"], "playing")
+    check("reload.load-size", (loaded["width"], loaded["height"]), (48, 48))
+
+    # the first tick after load rescans; the second lets the port updates settle
+    fx.tick(2)
+    after = snapshot(fx)
+
+    check("reload.formed", after["formed"], True)
+    check("reload.reason", after["failReason"], "NONE")
+    check("reload.core-items", after["coreItems"], before["coreItems"])
+    check("reload.core-items-total", after["coreItemsTotal"], before["coreItemsTotal"])
+    for liquid, amount in before["coreLiquids"].items():
+        check_close(f"reload.core-liquid-{liquid}", after["coreLiquids"].get(liquid, 0.0), amount)
+
+    check("reload.item-filter", after["itemFilter"], ITEM_FILTER)
+    check("reload.liquid-filter", after["liquidFilter"], LIQUID_FILTER)
+    check("reload.item-port-items", after["itemPortItems"], before["itemPortItems"])
+    for liquid, amount in before["liquidPortLiquids"].items():
+        check_close(f"reload.port-liquid-{liquid}", after["liquidPortLiquids"].get(liquid, 0.0), amount)

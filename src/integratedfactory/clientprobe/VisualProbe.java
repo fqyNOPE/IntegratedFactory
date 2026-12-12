@@ -36,12 +36,19 @@ import mindustry.world.*;
  * system property is set, so a normal game and the headless harness never run
  * this class. The scenario is {@code visual}.
  *
- * <p>Scene: three 14x14 integrated factories side by side on one 48x20 map.
- * The left one is formed and has a vanilla {@code power-source} against the
- * core, the middle one is formed but has no power source, the right one has a
- * missing shell tile in its band. Each holds the four port types and one
- * vanilla {@code multi-press} in its interior. A lone core above them belongs
- * to no frame, which is the fourth core state of the spec.
+ * <p>Scene: three 14x14 integrated factories side by side on a 48x40 map, plus
+ * a fourth 14x14 factory below the left one that holds a second core. The left
+ * one is formed and has a vanilla {@code power-source} against the core, the
+ * middle one is formed but has no power source, the right one has a missing
+ * shell tile in its band. Each of the first three holds the four port types and
+ * one vanilla {@code multi-press} in its interior. A lone core above them
+ * belongs to no frame, which is the fourth core state of the spec.
+ *
+ * <p>The fourth factory is the AC-16 scene: two cores make the whole structure
+ * unformed, so its interior {@code multi-press} loses the core's power graph;
+ * the probe proves the stall, removes the second core and proves the recovery
+ * before taking a second screenshot. That second screenshot is the visual
+ * evidence that the structure comes back after the extra core is gone.
  */
 public final class VisualProbe{
     public static final String SCENARIO = "visual";
@@ -49,7 +56,7 @@ public final class VisualProbe{
     private static final String SCENARIO_PROPERTY = "mod.probe.scenario";
     private static final String SCREENSHOT_PROPERTY = "mod.probe.screenshot";
 
-    private static final int MAP_WIDTH = 48, MAP_HEIGHT = 20;
+    private static final int MAP_WIDTH = 48, MAP_HEIGHT = 40;
     /** Outer size of each structure; the spec allows 8..16 tiles. */
     private static final int STRUCTURE_SIZE = 14;
     /** Lower-left tile of each structure, left to right. */
@@ -57,14 +64,25 @@ public final class VisualProbe{
     /** Port offsets inside a structure, on its bottom band. */
     private static final int OFFSET_ITEM_INPUT = 4, OFFSET_ITEM_OUTPUT = 5,
         OFFSET_LIQUID_INPUT = 6, OFFSET_LIQUID_OUTPUT = 7;
+    /** Lower-left tile of the AC-16 structure, below the left one. */
+    private static final int DUAL_X = 2, DUAL_Y = 22;
+    /** Offsets inside the AC-16 structure: a 2x2 second core and the interior press. */
+    private static final int DUAL_SECOND_CORE_X = 2, DUAL_SECOND_CORE_Y = 5;
+    private static final int DUAL_PRESS_X = 6, DUAL_PRESS_Y = 6;
+    /** The lone core that belongs to no structure. */
+    private static final int DETACHED_CORE_X = 2, DETACHED_CORE_Y = MAP_HEIGHT - 22;
 
     // The scene is static, so the ticks are only chosen to leave the client
     // enough frames for the core scan, the power graph update and the
-    // asynchronous screenshot write between the two screenshots.
-    private static final int TICK_FIRST_SCREENSHOT = 45;
-    private static final int TICK_CONFIGURE = 60;
-    private static final int TICK_SECOND_SCREENSHOT = 120;
-    private static final int TICK_FINISH = 150;
+    // asynchronous screenshot write between two screenshots.
+    private static final int TICK_DUAL_FORMED = 20;
+    private static final int TICK_DUAL_CORE = 40;
+    private static final int TICK_DUAL_REMOVE = 55;
+    private static final int TICK_DUAL_RECOVERED = 90;
+    private static final int TICK_FIRST_SCREENSHOT = 140;
+    private static final int TICK_CONFIGURE = 160;
+    private static final int TICK_SECOND_SCREENSHOT = 220;
+    private static final int TICK_FINISH = 240;
     private static final int TICK_TIMEOUT = 1800;
 
     private static boolean installed, running, finished;
@@ -173,8 +191,22 @@ public final class VisualProbe{
         tiles.get(ORIGINS[2][0] + STRUCTURE_SIZE - 1, ORIGINS[2][1]).setBlock(Blocks.air);
         //only the left structure gets a power source, so the middle core stays unpowered
         place(tiles, ORIGINS[0][0] - 1, ORIGINS[0][1], source);
+
+        //AC-16 structure: one core and a powered press first, so the probe can
+        //show that adding a second core stalls it and removing it recovers it
+        for(int dx = 0; dx < STRUCTURE_SIZE; dx++){
+            for(int dy = 0; dy < STRUCTURE_SIZE; dy++){
+                if(dx < 2 || dy < 2 || dx >= STRUCTURE_SIZE - 2 || dy >= STRUCTURE_SIZE - 2){
+                    place(tiles, DUAL_X + dx, DUAL_Y + dy, shell);
+                }
+            }
+        }
+        place(tiles, DUAL_X, DUAL_Y, core);
+        place(tiles, DUAL_X + DUAL_PRESS_X, DUAL_Y + DUAL_PRESS_Y, factory);
+        place(tiles, DUAL_X - 1, DUAL_Y, source);
+
         //a lone core above the structures is the fourth display state: no frame at all
-        place(tiles, ORIGINS[0][0], MAP_HEIGHT - 3, core);
+        place(tiles, DETACHED_CORE_X, DETACHED_CORE_Y, core);
     }
 
     private static void place(Tiles tiles, int x, int y, Block block){
@@ -190,7 +222,18 @@ public final class VisualProbe{
     // -- assertions -------------------------------------------------------
 
     private static void updateScenario(){
-        if(tick == TICK_FIRST_SCREENSHOT){
+        if(tick == TICK_DUAL_FORMED){
+            checkDualFormed();
+            addSecondCore();
+        }else if(tick == TICK_DUAL_CORE){
+            checkDualCoreFailed();
+            screenshot("visual-dual-core-failed");
+        }else if(tick == TICK_DUAL_REMOVE){
+            removeSecondCore();
+        }else if(tick == TICK_DUAL_RECOVERED){
+            checkDualCoreRecovered();
+            screenshot("visual-dual-core-recovered");
+        }else if(tick == TICK_FIRST_SCREENSHOT){
             checkCoreStates();
             checkFiltersCleared();
             screenshot("visual-status-empty-filter");
@@ -219,10 +262,58 @@ public final class VisualProbe{
             "formed=" + failed.formed + " reason=" + failed.failReason);
 
         //the fourth state of the spec: a core that belongs to no frame at all
-        FactoryCore.FactoryCoreBuild detached = buildAt(ORIGINS[0][0], MAP_HEIGHT - 3,
+        FactoryCore.FactoryCoreBuild detached = buildAt(DETACHED_CORE_X, DETACHED_CORE_Y,
             FactoryCore.FactoryCoreBuild.class, "factory-core-detached");
         require(!detached.formed && detached.failReason == FactoryStructure.FailReason.CORE_OFF_FRAME,
             "core-detached", "formed=" + detached.formed + " reason=" + detached.failReason);
+    }
+
+    /** The AC-16 structure with one core: its interior press must be powered. */
+    private static void checkDualFormed(){
+        FactoryCore.FactoryCoreBuild core = dualCore();
+        require(core.formed && core.powered(), "dual-core-formed",
+            "formed=" + core.formed + " powered=" + core.powered());
+        require(pressStatus() > 0.001f, "dual-core-press-powered", "status=" + pressStatus());
+    }
+
+    /** Adding the second core: both cores are unformed and the press loses power. */
+    private static void checkDualCoreFailed(){
+        FactoryCore.FactoryCoreBuild first = dualCore();
+        FactoryCore.FactoryCoreBuild second = dualSecondCore();
+        require(!first.formed && first.failReason == FactoryStructure.FailReason.MULTIPLE_CORES,
+            "dual-core-first-unformed", "formed=" + first.formed + " reason=" + first.failReason);
+        require(!second.formed && second.failReason == FactoryStructure.FailReason.MULTIPLE_CORES,
+            "dual-core-second-unformed", "formed=" + second.formed + " reason=" + second.failReason);
+        require(pressStatus() <= 0.001f, "dual-core-press-stalled", "status=" + pressStatus());
+    }
+
+    /** Removing the second core: the first core forms again and the press is powered. */
+    private static void checkDualCoreRecovered(){
+        FactoryCore.FactoryCoreBuild core = dualCore();
+        require(core.formed && core.failReason == FactoryStructure.FailReason.NONE, "dual-core-recovered",
+            "formed=" + core.formed + " reason=" + core.failReason);
+        require(core.powered(), "dual-core-recovered-powered", "powered=" + core.powered());
+        require(pressStatus() > 0.001f, "dual-core-press-restored", "status=" + pressStatus());
+    }
+
+    /** Places the second core in the AC-16 structure's interior. */
+    private static void addSecondCore(){
+        Block core = requireBlock("integrated-factory-factory-core");
+        Vars.world.tile(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y)
+            .setBlock(core, Team.sharded);
+    }
+
+    /** Removes the second core, including the whole 2x2 building. */
+    private static void removeSecondCore(){
+        Vars.world.tile(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y).remove();
+    }
+
+    private static float pressStatus(){
+        Building press = buildAt(DUAL_X + DUAL_PRESS_X, DUAL_Y + DUAL_PRESS_Y, Building.class,
+            "multi-press-dual");
+        require("multi-press".equals(press.block.name), "multi-press-dual-block", press.block.name);
+        require(press.power != null, "multi-press-dual-power", "null");
+        return press.power.status;
     }
 
     /** An unconfigured output port must show the cross marker. */
@@ -311,6 +402,15 @@ public final class VisualProbe{
 
     private static FactoryCore.FactoryCoreBuild core(int index){
         return buildAt(ORIGINS[index][0], ORIGINS[index][1], FactoryCore.FactoryCoreBuild.class, "factory-core");
+    }
+
+    private static FactoryCore.FactoryCoreBuild dualCore(){
+        return buildAt(DUAL_X, DUAL_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dual");
+    }
+
+    private static FactoryCore.FactoryCoreBuild dualSecondCore(){
+        return buildAt(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y,
+            FactoryCore.FactoryCoreBuild.class, "factory-core-dual-second");
     }
 
     private static ItemOutputPort.ItemOutputPortBuild itemOutput(int index){

@@ -13,7 +13,7 @@ Each case starts with ``fx.reset(...)``, so no case observes the world left by
 an earlier one. A failing assertion names the core field it read.
 """
 
-from verification.lib.checks import check
+from verification.lib.checks import check, check_close
 
 PREFIX = "integrated-factory-"
 
@@ -23,6 +23,11 @@ ITEM_INPUT = PREFIX + "item-input-port"
 ITEM_OUTPUT = PREFIX + "item-output-port"
 LIQUID_INPUT = PREFIX + "liquid-input-port"
 LIQUID_OUTPUT = PREFIX + "liquid-output-port"
+
+# vanilla blocks for the AC-16 case: a powered factory that must stall, and a
+# generator outside the frame that powers it while the structure is formed
+PRESS = "multi-press"
+GENERATOR = "power-source"
 
 # the structure model in the spec: 2 thick, 8..16 inclusive
 BAND = 2
@@ -200,3 +205,59 @@ def test_second_core_fails_then_recovers(fx):
     check("structure.second-core.recovered", recovered["formed"], True)
     check("structure.second-core.recovered-reason", recovered["failReason"], NONE)
     check("structure.second-core.recovered-bounds", bounds(recovered), (4, 4, 8, 8))
+
+
+def test_second_core_stalls_factory(fx):
+    """AC-16: a second core stops the interior factory; removing it restores both.
+
+    A 10x10 frame leaves a 6x6 interior, which fits a 3x3 press and a 2x2
+    second core without overlap. The press is powered through the core (the
+    generator sits outside the frame), so ``power.status`` is the observable
+    that separates "structure works" from "structure is down".
+    """
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 10, 10)
+    first = (4, 7)
+    press = (9, 8)
+    second = (6, 10)
+    fx.place(first[0], first[1], CORE)
+    fx.place(press[0], press[1], PRESS)
+    fx.place(3, 7, GENERATOR)
+
+    fx.tick(1)
+    check("structure.second-core-stall.formed-before", core_state(fx, first)["formed"], True)
+
+    # the graph update runs on later frames; the press must work before the test
+    # can claim a second core stalls it
+    fx.tick(5)
+    check("structure.second-core-stall.press-joined",
+          power(fx, press)["graph"], power(fx, first)["graph"])
+    check("structure.second-core-stall.press-powered", power(fx, press)["status"] > 0, True)
+
+    fx.place(second[0], second[1], CORE)
+    fx.tick(1)
+    check("structure.second-core-stall.first-formed", core_state(fx, first)["formed"], False)
+    check("structure.second-core-stall.first-reason", core_state(fx, first)["failReason"], MULTIPLE_CORES)
+    check("structure.second-core-stall.second-formed", core_state(fx, second)["formed"], False)
+    check("structure.second-core-stall.second-reason", core_state(fx, second)["failReason"], MULTIPLE_CORES)
+
+    # the whole structure is down, so the press loses the core's graph and power
+    fx.tick(5)
+    check("structure.second-core-stall.press-graph-split",
+          power(fx, press)["graph"] != power(fx, first)["graph"], True)
+    check_close("structure.second-core-stall.press-stalled", power(fx, press)["status"], 0.0)
+
+    fx.remove(second[0], second[1])
+    fx.tick(1)
+    check("structure.second-core-stall.recovered", core_state(fx, first)["formed"], True)
+    check("structure.second-core-stall.recovered-reason", core_state(fx, first)["failReason"], NONE)
+
+    fx.tick(5)
+    check("structure.second-core-stall.press-rejoined",
+          power(fx, press)["graph"], power(fx, first)["graph"])
+    check("structure.second-core-stall.press-restored", power(fx, press)["status"] > 0, True)
+
+
+def power(fx, anchor):
+    """Returns the ``power`` snapshot of the building at ``anchor``."""
+    return fx.building(anchor[0], anchor[1])["power"]

@@ -204,3 +204,34 @@ def test_item_filter(fx):
 
     check("item_filter.matching-port", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 1)
     check("item_filter.unfiltered-idle", port_state(fx, unfiltered)["itemsTotal"], 0)
+
+
+def test_all_four_ingredients(fx):
+    """AC-9: copper, lead, titanium and silicon each reach the smelter.
+
+    The two input ports hold 20 items each, so the 4x10 ingredients of AC-9 fit
+    exactly. One craft is 3 copper + 4 lead + 2 titanium + 3 silicon, and the
+    smelter accepts up to 20 of each ingredient, so all four can be delivered.
+
+    The ticks are 150 instead of the 120 the AC names: 2 ports move one item
+    every 6 ticks, so 40 items take 120 ticks of transfers, and the shared
+    core timer may still be up to one interval away from its next move at tick
+    120. The extra 30 ticks remove that phase dependence; the assertions are
+    about the delivered ingredients and the drained ports, not about the
+    exact tick a craft starts.
+    """
+    fx.reset(48, 48)
+    place_and_scan(fx)
+    check("item_input_all.formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 10, "lead": 10})
+    fx.set(INPUT_B[0], INPUT_B[1], items={"titanium": 10, "silicon": 10})
+    fx.tick(150)
+
+    smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])["items"]
+    for item in ("copper", "lead", "titanium", "silicon"):
+        check(f"item_input_all.{item}", smelter.get(item, 0) > 0, True)
+
+    drained = port_state(fx, INPUT_A)["itemsTotal"] + port_state(fx, INPUT_B)["itemsTotal"]
+    check("item_input_all.ports-drained", drained, 0)
+

@@ -2,14 +2,17 @@ package integratedfactory.verification;
 
 import arc.*;
 import arc.backend.headless.*;
+import arc.files.*;
 import arc.util.*;
 import arc.util.serialization.*;
 import mindustry.*;
 import mindustry.content.*;
 import mindustry.core.*;
 import mindustry.core.GameState.*;
+import mindustry.ctype.*;
 import mindustry.game.*;
 import mindustry.gen.*;
+import mindustry.io.*;
 import mindustry.mod.*;
 import mindustry.net.*;
 import mindustry.ui.*;
@@ -27,8 +30,9 @@ import java.nio.charset.StandardCharsets;
  * {@code verification/lib/fixture.py} is the only client; one process serves
  * every case of one fixture run, so cases do not start their own game process.
  *
- * <p>Commands: {@code blocks}, {@code reset}, {@code place}, {@code remove},
- * {@code tick}, {@code read}, {@code set}, {@code config}, {@code quit}.
+ * <p>Commands: {@code blocks}, {@code content}, {@code reset}, {@code place},
+ * {@code remove}, {@code tick}, {@code read}, {@code set}, {@code config},
+ * {@code save}, {@code load}, {@code quit}.
  * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
  * is prefixed with {@code @@READY@@ }.
  */
@@ -168,7 +172,11 @@ public class HeadlessServer implements ApplicationListener{
                 response.put("modCount", modBlockCount());
                 response.put("modBlocks", modBlockNames());
                 response.put("totalBlocks", Vars.content.blocks().size);
+                response.put("contentErrors", Vars.mods.hasContentErrors());
                 return response;
+            }
+            case "content" -> {
+                return lookupContent(request);
             }
             case "reset" -> {
                 return reset(request);
@@ -190,6 +198,12 @@ public class HeadlessServer implements ApplicationListener{
             }
             case "config" -> {
                 return configure(request);
+            }
+            case "save" -> {
+                return save(request);
+            }
+            case "load" -> {
+                return loadSave(request);
             }
             case "quit" -> {
                 running = false;
@@ -310,6 +324,69 @@ public class HeadlessServer implements ApplicationListener{
         Object value = BuildingState.configValue(request);
         build.configureAny(value);
         return Jval.newObject();
+    }
+
+    /** Resolves a content name without throwing, so a case can assert a lookup is null. */
+    static Jval lookupContent(JsonValue request){
+        String kind = request.getString("kind", "block");
+        String name = request.getString("name", null);
+        if(name == null) throw new IllegalArgumentException("content needs a name");
+        ContentType type = switch(kind){
+            case "block" -> ContentType.block;
+            case "item" -> ContentType.item;
+            case "liquid" -> ContentType.liquid;
+            case "unit" -> ContentType.unit;
+            default -> throw new IllegalArgumentException("unknown content kind: " + kind);
+        };
+
+        MappableContent found = Vars.content.getByName(type, name);
+        Jval response = Jval.newObject();
+        response.put("kind", type.name());
+        response.put("name", name);
+        response.put("found", found != null);
+        if(found != null){
+            response.put("resolved", found.name);
+        }
+        return response;
+    }
+
+    /**
+     * Writes the current world to {@code <cwd>/<name>.msav} with the game's own
+     * save writer. The file stays on disk so a case can reload it in the same
+     * process and compare the observable state before and after.
+     */
+    static Jval save(JsonValue request){
+        String name = request.getString("name", "verification");
+        Fi file = Core.files.local(name + ".msav");
+        SaveIO.write(file);
+
+        Jval response = Jval.newObject();
+        response.put("name", name);
+        response.put("path", file.file().getAbsolutePath());
+        response.put("size", file.length());
+        return response;
+    }
+
+    /**
+     * Reloads the save written by {@link #save(JsonValue)} through the game's own
+     * save reader, then starts play. Reloading replaces every building, so the
+     * case must read state again instead of keeping old snapshots.
+     */
+    static Jval loadSave(JsonValue request){
+        String name = request.getString("name", "verification");
+        Fi file = Core.files.local(name + ".msav");
+        if(!file.exists()) throw new IllegalArgumentException("no save file: " + file.file().getAbsolutePath());
+
+        SaveIO.load(file);
+        //SaveIO.load resets the game state to menu; start play again so updateTile runs
+        Vars.logic.play();
+
+        Jval response = Jval.newObject();
+        response.put("name", name);
+        response.put("width", Vars.world.width());
+        response.put("height", Vars.world.height());
+        response.put("state", Vars.state.getState().name());
+        return response;
     }
 
     static Tile tile(int x, int y){

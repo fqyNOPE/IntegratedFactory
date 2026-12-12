@@ -36,6 +36,13 @@ Case-facing API (all coordinates are tile coordinates):
     Seed observable state for a case.
 ``config(x, y, name, kind="item")``
     Apply a content configuration to the building, as a player would.
+``content(name, kind="block")``
+    Resolve a content name without raising; returns ``{"found": bool, ...}``.
+``save(name="verification")`` / ``load(name="verification")``
+    Write the current world with the game's own save writer, then reload it and
+    start play again, so a case can compare state across a real save round trip.
+``log_lines()``
+    Return the game log lines captured so far.
 """
 
 from __future__ import annotations
@@ -390,3 +397,19 @@ class Fixture:
     def config(self, x, y, name, kind="item"):
         """Configures the building with a content value, like a player would."""
         return self.request("config", x=x, y=y, name=name, kind=kind)
+
+    def content(self, name, kind="block"):
+        """Resolves a content name; ``{"found": False}`` when nothing has that name."""
+        return self.request("content", name=name, kind=kind)
+
+    def save(self, name="verification"):
+        """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""
+        return self.request("save", name=name)
+
+    def load(self, name="verification"):
+        """Reloads that save and starts play again; every building is replaced."""
+        return self.request("load", name=name)
+
+    def log_lines(self):
+        """Returns a copy of the game log lines captured so far."""
+        return list(self._lines)
