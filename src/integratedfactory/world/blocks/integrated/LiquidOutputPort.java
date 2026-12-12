@@ -15,24 +15,23 @@ import mindustry.world.blocks.ItemSelection;
 import static mindustry.Vars.*;
 
 /**
- * A 1x1 port that buffers the liquids the core hands over and pushes them to
- * neighbouring blocks through an optional liquid filter.
+ * A 1x1 port that buffers the one liquid the core hands over and pushes it to
+ * neighbouring blocks through a required liquid filter.
  *
  * <p>The core owns the structure's cache and feeds this port from there (see
  * {@link FactoryLiquidRouter#routeOutputs}); the port never reads a factory
  * directly. A filter that does not name a liquid keeps that liquid in the core,
  * so the port can only forward what the filter allows.
  *
- * <p>The filter is a single-liquid whitelist, the same shape as the vanilla
- * {@link mindustry.world.blocks.sandbox.LiquidSource LiquidSource}:
- * {@code config(Liquid)} sets it, a clear sets it back to {@code null}, and
- * {@code null} lets every liquid through. The value is saved with the building
- * and travels over the vanilla config channel, so no extra sync field is
- * needed.
+ * <p>The filter is a single-liquid whitelist: {@code config(Liquid)} sets it, a
+ * clear sets it back to {@code null}, and {@code null} means the port takes and
+ * pushes nothing. The value is saved with the building and travels over the
+ * vanilla config channel, so no extra sync field is needed.
  *
- * <p>The port pushes five units of every liquid it holds every tick (300
- * liquid/s per kind), only into a neighbour that accepts the liquid. A liquid
- * that no neighbour accepts stays in the port; the port does not void it.
+ * <p>The port pushes five units of its filtered liquid every tick (300
+ * liquid/s), only into a neighbour that accepts the liquid. A liquid that no
+ * neighbour accepts stays in the port; the port does not void it. Its capacity
+ * counts each liquid kind, so one kind cannot fill the whole port.
  */
 public class LiquidOutputPort extends Block{
 
@@ -40,8 +39,8 @@ public class LiquidOutputPort extends Block{
         super(name);
         destructible = true;
         hasLiquids = true;
-        liquidCapacity = 500f;
-        //pushing one unit per tick needs an update of its own
+        liquidCapacity = 50f;
+        //pushing five units per tick needs an update of its own
         update = true;
         configurable = true;
         saveConfig = true;
@@ -57,18 +56,17 @@ public class LiquidOutputPort extends Block{
 
         @Override
         public boolean acceptLiquid(Building source, Liquid liquid){
-            return (filter == null || filter == liquid) && FactoryLiquidRouter.total(liquids) < liquidCapacity;
+            //an unconfigured liquid output port takes nothing: the filter is what
+            //decides which liquid the core may hand over
+            return filter != null && filter == liquid && liquids.get(liquid) < liquidCapacity;
         }
 
         @Override
         public void updateTile(){
-            //every allowed liquid gets its own five-unit push, so a second kind
-            //is not left waiting behind the first one forever
-            for(Liquid liquid : content.liquids()){
-                if(liquids.get(liquid) > 0f && (filter == null || filter == liquid)){
-                    push(liquid);
-                }
-            }
+            //an unconfigured port pushes nothing; a configured one pushes only its
+            //own liquid, five units per tick
+            if(filter == null) return;
+            if(liquids.get(filter) > 0f) push(filter);
         }
 
         /** Pushes up to five units of this liquid to the neighbours that accept it. */

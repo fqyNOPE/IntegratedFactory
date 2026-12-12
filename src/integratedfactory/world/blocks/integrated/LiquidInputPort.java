@@ -10,8 +10,8 @@ import mindustry.world.Block;
  *
  * <p>The port never pulls anything and never pushes anything, so it does not
  * need a tick: the core of the structure visits it every tick and moves five
- * units out. Its only rule is the capacity, which counts the whole inventory
- * (500 units in total, not 500 of each liquid), so a busy line backs up in the
+ * units out. Its only rule is the capacity, which counts each liquid kind (50
+ * units of each liquid, not 50 units in total), so a busy line backs up in the
  * port instead of losing liquid.
  */
 public class LiquidInputPort extends Block{
@@ -20,7 +20,7 @@ public class LiquidInputPort extends Block{
         super(name);
         destructible = true;
         hasLiquids = true;
-        liquidCapacity = 500f;
+        liquidCapacity = 50f;
         //the core drains this port; the port itself has nothing to do every tick
         update = false;
     }
@@ -30,7 +30,7 @@ public class LiquidInputPort extends Block{
         public boolean acceptLiquid(Building source, Liquid liquid){
             //only a neighbour that actually handed the liquid over may push into the port;
             //the core moves liquid out on its own, so the port never accepts without a source
-            return source != null && FactoryLiquidRouter.total(liquids) < liquidCapacity;
+            return source != null && liquids.get(liquid) < liquidCapacity;
         }
     }
 }

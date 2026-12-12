@@ -1,21 +1,20 @@
-"""Liquid routing and output filtering of an integrated factory (task #8).
+"""Liquid routing and output filtering of an integrated factory (tasks #8, #15, #26).
 
-A formed structure moves liquids in three directions, and this module observes
-each of them from the game side:
+A formed structure has one cache, the core, and this module observes each leg of
+the path from the game side:
 
-* a neighbour pushes liquid into a liquid input port, up to the port's 500-unit
-  capacity;
-* the core pulls five units per port every tick (300 liquid/s) and only hands it
-  to a factory whose ``block.consumesLiquid(liquid)`` is true; when several
-  factories want the same liquid the five units are shared between them instead
+* a neighbour pushes liquid into a liquid input port, up to 50 units of each
+  liquid;
+* the core pulls five units per port per liquid every tick (300 liquid/s) into
+  its own cache, then hands up to five units per factory per liquid to every
+  factory whose ``block.consumesLiquid(liquid)`` is true; when the cache cannot
+  cover the whole demand the five units are shared between the factories instead
   of all going to the first one in tile order (task #15);
 * the core collects the factory's ``outputLiquids`` into its own cache first;
   a liquid output port only forwards what the core hands over, five units per
-  liquid per port per tick (300 liquid/s per kind), and only when its filter
-  accepts the liquid;
-* the liquid output port pushes five units of every liquid it holds per tick
-  (300 liquid/s per kind) to a neighbour that accepts the liquid, and its filter
-  is a single-liquid whitelist;
+  port per tick (300 liquid/s), and only into the port whose filter names that
+  liquid (task #26). An unconfigured liquid output port accepts and pushes
+  nothing;
 * the core cache holds 500 units of each liquid, not 500 units in total.
 
 The sample factory is the vanilla ``electrolyzer``: 3x3, ``hasPower``,
@@ -35,7 +34,7 @@ case starts with ``fx.reset(...)``, so no case observes the world left by an
 earlier one.
 """
 
-from verification.lib.checks import check, check_close
+from verification.lib.checks import check, check_close, check_in
 
 PREFIX = "integrated-factory-"
 
@@ -95,10 +94,11 @@ TANK_ANCHOR = (9, 2)
 CAPACITY_PORT = (10, 20)
 CAPACITY_SOURCE = (10, 21)
 
-# a port with 500 ozone pushes five units per tick, so 60 ticks move 300 units
-PUSH_TICKS = 60
-PUSH_START = 500
-PUSH_EXPECTED = 300
+# a port with 50 ozone (its per-kind capacity) pushes five units per tick, so ten
+# ticks move all 50 units into the tank
+PUSH_TICKS = 10
+PUSH_START = 50
+PUSH_EXPECTED = 50
 
 # the core cache case seeds one factory far past the 500-unit core capacity
 STORAGE_SEED = 1000
@@ -166,16 +166,25 @@ def liquid(build, name):
 
 
 def test_liquid_input(fx):
-    """A port takes liquid from a neighbour; the core feeds only the electrolyzer."""
+    """A port holds 50 of each liquid; the core takes it and feeds only the electrolyzer."""
     fx.reset(48, 48)
     fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1], LIQUID_INPUT)
     fx.place(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], LIQUID_SOURCE)
     fx.config(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], WATER, kind="liquid")
-    # the liquid-source refills itself every tick, so the port must stop at 500
+    # the liquid-source refills itself every tick, so the port must stop at 50
     fx.tick(30)
 
     port = port_state(fx, CAPACITY_PORT)
-    check_close("liquid_input.capacity", liquid(port, WATER), 500.0)
+    check_close("liquid_input.capacity", liquid(port, WATER), 50.0)
+
+    # a second liquid from the other side: the limit counts each liquid kind, so
+    # slag fills its own 50 next to the 50 water instead of sharing one 500 pool
+    fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1] - 1, LIQUID_SOURCE)
+    fx.config(CAPACITY_PORT[0], CAPACITY_PORT[1] - 1, SLAG, kind="liquid")
+    fx.tick(30)
+    port = port_state(fx, CAPACITY_PORT)
+    check_close("liquid_input.capacity-second", liquid(port, SLAG), 50.0)
+    check_close("liquid_input.capacity-first-kept", liquid(port, WATER), 50.0)
 
     fx.reset(48, 48)
     place_and_scan(fx)
@@ -187,8 +196,13 @@ def test_liquid_input(fx):
 
     electrolyzer = fx.building(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1])
     check("liquid_input", liquid(electrolyzer, WATER) > 0, True)
-    # the water stays on the input side: the output port and the core cache only
-    # ever see the electrolyzer's products
+    # the input water enters the core first, so the cache holds some of it even
+    # while the electrolyzer is being fed (AC-9)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("liquid_input.core-water", liquid(core, WATER) > 0, True)
+    check_in("liquid_input.bars-contain-water", WATER, core_liquid_bars(fx)["liquidBarLiquids"])
+    # an unconfigured liquid output port takes nothing, so the output side stays
+    # clean while the products wait in the core
     check_close("liquid_input.output-port-empty", liquid(port_state(fx, OUTPUT), WATER), 0.0)
     # products never travel backwards into the input side
     input_port = port_state(fx, INPUT)
@@ -215,16 +229,17 @@ def test_liquid_output_via_core(fx):
     check_close("liquid_output_via_core.filter-keeps", liquid(core, OZONE), 400.0)
     check_close("liquid_output_via_core.filter-port-empty", liquid(out, OZONE), 0.0)
 
-    # five units per tick is 300 units in 60 ticks, and the core keeps the rest
+    # five units per tick is 50 units in 10 ticks, which fills the port's
+    # 50-per-kind capacity; the core keeps the rest
     fx.reset(48, 48)
     place_bare(fx)
     fx.config(OUTPUT[0], OUTPUT[1], HYDROGEN, kind="liquid")
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={HYDROGEN: 500})
-    fx.tick(60)
+    fx.tick(10)
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check_close("liquid_output_via_core.port-rate", liquid(out, HYDROGEN), 300.0, tolerance=0.05)
-    check_close("liquid_output_via_core.core-kept", liquid(core, HYDROGEN), 200.0, tolerance=0.05)
+    check_close("liquid_output_via_core.port-rate", liquid(out, HYDROGEN), 50.0, tolerance=0.05)
+    check_close("liquid_output_via_core.core-kept", liquid(core, HYDROGEN), 450.0, tolerance=0.05)
 
 
 def test_liquid_filter(fx):
@@ -244,12 +259,15 @@ def test_liquid_filter(fx):
     check("liquid_filter", liquid(out, OZONE) > 0 and liquid(out, HYDROGEN) == 0, True)
     check("liquid_filter.hydrogen-kept", liquid(core, HYDROGEN) > 0, True)
 
-    # the port pushes 300 liquid/s to an adjacent acceptor; a blank map isolates
-    # the outgoing direction from the electrolyzer still producing
+    # the port pushes five units per tick to an adjacent acceptor; a blank map
+    # isolates the outgoing direction from the electrolyzer still producing. The
+    # tank is placed first so its own dump runs before the port's push on the tick
+    # the port empties: a liquid tank also dumps into a neighbour, and if it ran
+    # after the port it would push half of its contents back into the empty port.
     fx.reset(48, 48)
+    fx.place(TANK_ANCHOR[0], TANK_ANCHOR[1], LIQUID_TANK)
     fx.place(OUTPUT[0], OUTPUT[1], LIQUID_OUTPUT)
     fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
-    fx.place(TANK_ANCHOR[0], TANK_ANCHOR[1], LIQUID_TANK)
     fx.set(OUTPUT[0], OUTPUT[1], liquids={OZONE: PUSH_START})
     fx.tick(PUSH_TICKS)
 
@@ -289,38 +307,88 @@ def test_liquid_core_storage(fx):
     check_close("liquid_core_storage.factory-kept", liquid(electrolyzer, OZONE), STORAGE_SEED - 500)
 
 
-def test_liquid_output_multi(fx):
-    """One unfiltered output port carries every liquid the core holds (task #14).
+def test_liquid_collect_dedup(fx):
+    """A 3x3 factory's output is collected once per tick, not once per tile (task #26).
 
-    The core holds ozone and hydrogen; ozone is topped back up on every tick so it
-    can never be the reason hydrogen stops moving. Both liquids must reach the
-    port at five units per liquid per tick, and hydrogen must still be there
-    after sixty ticks.
+    The interior scan lists a multi-tile factory once per tile, so without dedupe
+    the electrolyzer's nine tile entries would each move five units out of the
+    factory: 45 per tick instead of the one tick's worth the spec allows. Seeding
+    20 ozone therefore leaves 10 in the factory after two ticks.
+    """
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.tick(1)
+    check("liquid_collect_dedup.formed", core_state(fx)["formed"], True)
+
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={OZONE: 20})
+    fx.tick(2)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    electrolyzer = fx.building(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1])
+    check_close("liquid_collect_dedup.core", liquid(core, OZONE), 10.0)
+    check_close("liquid_collect_dedup.factory-kept", liquid(electrolyzer, OZONE), 10.0)
+
+
+def test_liquid_feed_rate_cap(fx):
+    """No factory receives more than five units of one liquid in one tick (task #26).
+
+    The core holds 10 water and both electrolyzers want it. The first one has room
+    for only two units, so the even share leaves three units for the top-up round;
+    the second factory already took its five, so the leftover must stay in the core
+    instead of handing that factory eight units in a single tick.
+    """
+    fx.reset(48, 48)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B), water=False, power=False)
+    check("liquid_feed_rate.formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], liquids={WATER: 10})
+    fx.set(SUPPLY_A[0], SUPPLY_A[1], liquids={WATER: 48})
+    fx.tick(1)
+
+    a = supply_water(fx, SUPPLY_A)
+    b = supply_water(fx, SUPPLY_B)
+    core = liquid(fx.building(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1]), WATER)
+    print(f"OBS liquid_feed_rate a={a} b={b} core={core}")
+    check_close("liquid_feed_rate.a-room", a, 50.0)
+    check_close("liquid_feed_rate.b-cap", b, 5.0)
+    check_close("liquid_feed_rate.core-kept", core, 3.0)
+
+
+def test_liquid_output_multi(fx):
+    """An unconfigured output port takes nothing; a filter takes only its liquid (task #26).
+
+    The core holds ozone and hydrogen. With no filter the port must stay empty even
+    after the two liquids have been sitting in the cache for several ticks. Setting
+    the ozone filter then moves ozone at five units per tick and leaves hydrogen in
+    the core.
     """
     fx.reset(48, 48)
     place_bare(fx)
     check("liquid_output_multi.formed", core_state(fx)["formed"], True)
 
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
-    for _ in range(5):
-        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
-        fx.tick(1)
+    fx.tick(5)
 
     out = port_state(fx, OUTPUT)
-    check("liquid_output_multi.hydrogen-early", liquid(out, HYDROGEN) > 0, True)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_output_multi.empty-filter-ozone", liquid(out, OZONE), 0.0)
+    check_close("liquid_output_multi.empty-filter-hydrogen", liquid(out, HYDROGEN), 0.0)
+    check_close("liquid_output_multi.core-kept", liquid(core, OZONE) + liquid(core, HYDROGEN), 500.0)
+
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.tick(5)
+
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check_close("liquid_output_multi.ozone-rate", liquid(out, OZONE), 25.0, tolerance=0.05)
-    check_close("liquid_output_multi.hydrogen-rate", liquid(out, HYDROGEN), 25.0, tolerance=0.05)
-
-    for _ in range(55):
-        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
-        fx.tick(1)
-
-    out = port_state(fx, OUTPUT)
-    check("liquid_output_multi.hydrogen-late", liquid(out, HYDROGEN) > 0, True)
+    check_close("liquid_output_multi.hydrogen-kept", liquid(out, HYDROGEN), 0.0)
+    check_close("liquid_output_multi.hydrogen-core", liquid(core, HYDROGEN), 250.0)
 
 
 def test_liquid_output_multi_conservation(fx):
-    """Routing from the core to the port neither creates nor voids liquid."""
+    """An empty filter moves nothing and thus neither creates nor voids liquid."""
     fx.reset(48, 48)
     place_bare(fx)
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
@@ -328,41 +396,68 @@ def test_liquid_output_multi_conservation(fx):
 
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_output_multi.conserved-port", liquid(out, OZONE) + liquid(out, HYDROGEN), 0.0)
     total = liquid(core, OZONE) + liquid(core, HYDROGEN) + liquid(out, OZONE) + liquid(out, HYDROGEN)
     check_close("liquid_output_multi.conserved", total, 500.0, tolerance=0.05)
 
 
-def test_liquid_output_single_control(fx):
-    """Control: one liquid still moves 300 units in 60 ticks through an unfiltered port."""
+def test_liquid_output_empty_filter(fx):
+    """AC-7: an unconfigured liquid output port takes nothing; a filter fills its 50."""
     fx.reset(48, 48)
     place_bare(fx)
+    check("liquid_output_empty.formed", core_state(fx)["formed"], True)
+
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 400})
     fx.tick(60)
-    check_close("liquid_output_single.port-rate", liquid(port_state(fx, OUTPUT), OZONE), 300.0, tolerance=0.05)
+
+    check_close("liquid_output_empty.empty-filter-port", liquid(port_state(fx, OUTPUT), OZONE), 0.0)
+    check_close(
+        "liquid_output_empty.empty-filter-core",
+        liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE),
+        400.0,
+    )
+
+    # five units per tick, so the port's 50-per-kind capacity fills in ten ticks
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.tick(10)
+
+    check_close(
+        "liquid_output_empty.filtered-port",
+        liquid(port_state(fx, OUTPUT), OZONE),
+        50.0,
+        tolerance=0.05,
+    )
+    check_close(
+        "liquid_output_empty.filtered-core",
+        liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE),
+        350.0,
+        tolerance=0.05,
+    )
 
 
 def test_liquid_output_multi_two_ports(fx):
-    """Two unfiltered output ports both carry every liquid the core holds (task #14)."""
+    """A filtered port still moves its liquid while an unconfigured one stays empty (task #26)."""
     fx.reset(48, 48)
     place_bare(fx)
     second = INPUT
     fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
     fx.tick(1)
 
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
-    for _ in range(5):
-        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
-        fx.tick(1)
+    fx.tick(5)
 
     first = port_state(fx, OUTPUT)
     other = port_state(fx, second)
-    check("liquid_output_multi_two_ports.hydrogen", liquid(first, HYDROGEN) > 0 and liquid(other, HYDROGEN) > 0, True)
-    check_close("liquid_output_multi_two_ports.first-rate", liquid(first, HYDROGEN), 25.0, tolerance=0.05)
-    check_close("liquid_output_multi_two_ports.second-rate", liquid(other, HYDROGEN), 25.0, tolerance=0.05)
+    check_close("liquid_output_multi_two_ports.filtered", liquid(first, OZONE), 25.0, tolerance=0.05)
+    check_close("liquid_output_multi_two_ports.unfiltered-empty", liquid(other, OZONE), 0.0)
+    check_close("liquid_output_multi_two_ports.second-empty", liquid(other, HYDROGEN), 0.0)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_output_multi_two_ports.hydrogen-kept", liquid(core, HYDROGEN), 250.0)
 
 
 def test_liquid_filtered_ports_control(fx):
-    """Control: two filtered ports still receive 250 each in 60 ticks (task #14)."""
+    """Control: two filtered ports still fill their own 50 in 10 ticks (task #14)."""
     fx.reset(48, 48)
     place_bare(fx)
     second = INPUT
@@ -372,18 +467,24 @@ def test_liquid_filtered_ports_control(fx):
     fx.tick(1)
 
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
-    fx.tick(60)
+    fx.tick(10)
 
     ozone_port = port_state(fx, OUTPUT)
     hydrogen_port = port_state(fx, second)
-    check_close("liquid_filtered_ports.ozone", liquid(ozone_port, OZONE), 250.0, tolerance=0.05)
-    check_close("liquid_filtered_ports.hydrogen", liquid(hydrogen_port, HYDROGEN), 250.0, tolerance=0.05)
+    check_close("liquid_filtered_ports.ozone", liquid(ozone_port, OZONE), 50.0, tolerance=0.05)
+    check_close("liquid_filtered_ports.hydrogen", liquid(hydrogen_port, HYDROGEN), 50.0, tolerance=0.05)
     check(
         "liquid_filtered_ports.whitelist",
         liquid(ozone_port, HYDROGEN) == 0 and liquid(hydrogen_port, OZONE) == 0,
         True,
     )
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close(
+        "liquid_filtered_ports.core-kept",
+        liquid(core, OZONE) + liquid(core, HYDROGEN),
+        400.0,
+        tolerance=0.05,
+    )
     check_close(
         "liquid_filtered_ports.conserved",
         liquid(core, OZONE) + liquid(core, HYDROGEN)
@@ -527,7 +628,7 @@ def test_liquid_supply_conservation(fx):
 
     There is no liquid-source and no power-source: the factories cannot craft,
     so nothing consumes the water and the 500 units seeded in the input port must
-    still be exactly the sum the port and the two factories hold.
+    still be exactly the sum the port, the core and the two factories hold.
     """
     fx.reset(48, 48)
     place_supply_structure(fx, (SUPPLY_A, SUPPLY_B), water=False, power=False)
@@ -536,7 +637,8 @@ def test_liquid_supply_conservation(fx):
     fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], liquids={WATER: 500})
     fx.tick(120)
     port = liquid(fx.building(SUPPLY_INPUT[0], SUPPLY_INPUT[1]), WATER)
-    total = port + supply_water(fx, SUPPLY_A) + supply_water(fx, SUPPLY_B)
+    core = liquid(fx.building(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1]), WATER)
+    total = port + core + supply_water(fx, SUPPLY_A) + supply_water(fx, SUPPLY_B)
     check_close("liquid_supply.conserved", total, 500.0, tolerance=0.05)
 
 
@@ -603,9 +705,11 @@ def test_liquid_bars_roles(fx):
     check("liquid_bars.count-matches", bars["liquidBarCount"], len(names))
     check("liquid_bars.roles", names, [WATER, OZONE, HYDROGEN])
 
-    # no water, no power and no factory stock: the cache can only stay empty
+    # no water, no power and no factory stock: the cache can only stay empty. The
+    # input port is cleared too, because input water now waits in the core cache
     fx.remove(WATER_SOURCE[0], WATER_SOURCE[1])
     fx.remove(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1])
+    fx.set(INPUT[0], INPUT[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
     fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
     fx.tick(1)

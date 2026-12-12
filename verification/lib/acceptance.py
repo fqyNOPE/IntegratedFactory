@@ -133,7 +133,9 @@ def criteria():
             ),
             checks=(
                 "item_input.capacity-item",
+                "item_input_to_core.core",
                 "item_output.push-rate",
+                "item_output_via_core.empty-filter-port",
                 "item_output_via_core.port-rate",
                 "item_filter.stays",
                 "item_core_storage.alloy",
@@ -152,9 +154,11 @@ def criteria():
             ),
             checks=(
                 "liquid_input.capacity",
+                "liquid_output_empty.filtered-port",
                 "liquid_filter.push-rate",
                 "liquid_output_via_core.port-rate",
                 "liquid_core_storage.core",
+                "liquid_collect_dedup.core",
             ),
         ),
         Criterion(

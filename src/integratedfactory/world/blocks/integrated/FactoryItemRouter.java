@@ -13,15 +13,18 @@ import static mindustry.Vars.*;
  *
  * <p>The core is the single cache of the structure: it moves items between the
  * ports and the factories of the structure it scanned, and the ports only ever
- * forward what the core hands them. Four rules are applied here and nowhere
+ * forward what the core hands them. These rules are applied here and nowhere
  * else:
  *
  * <ul>
- * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls every item held by
- * an item input port of the rectangle (frame or interior) and hands each one to
- * an interior factory whose {@code block.consumesItem(item)} is true. An item no
- * factory wants stays in the port and does not stop the other items of the same
- * port: an item that nobody wants is never dropped.</li>
+ * <li>{@link #depositInputs(FactoryCore.FactoryCoreBuild)} moves one item of
+ * every kind held by an item input port of the rectangle (frame or interior)
+ * into the core cache. An item the cache cannot hold stays in the port and does
+ * not stop the other items of the same port: an item that nobody wants is never
+ * dropped.</li>
+ * <li>{@link #feedFactories(FactoryCore.FactoryCoreBuild)} moves one item of
+ * every kind in the core cache to each interior factory that consumes it and
+ * still accepts it. An item no factory wants waits in the core.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputItems} (or the single {@code outputItem}) of every
  * {@link GenericCrafter} in the interior and moves what that factory holds into
@@ -36,12 +39,14 @@ import static mindustry.Vars.*;
  * that itself, in its own {@code updateTile()}.</li>
  * </ul>
  *
- * <p>The caller drains the core into the ports before it collects new
- * production, so a freshly produced item is always visible in the core first
- * and only leaves it on the next tick. Both directions depend on the scan, so a
- * caller only routes while {@link FactoryCore.FactoryCoreBuild#formed} is true,
- * and nothing is cached between ticks: a structure that just formed or lost a
- * factory is routed by the next tick.
+ * <p>The core is the single cache of the structure, so the caller deposits the
+ * ports into it and then feeds the factories from it in the same tick. Production
+ * is collected before the ports drain the cache, so a freshly produced item is
+ * always visible in the core first and only leaves it on the next tick. Every
+ * direction depends on the scan, so a caller only routes while
+ * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
+ * between ticks: a structure that just formed or lost a factory is routed by the
+ * next tick.
  */
 public class FactoryItemRouter{
     /**
@@ -54,29 +59,57 @@ public class FactoryItemRouter{
     private FactoryItemRouter(){
     }
 
-    /** Moves at most one item of every held kind per input port to a factory that consumes it. */
-    public static void takeInputs(FactoryCore.FactoryCoreBuild core){
+    /**
+     * Moves at most one item of every held kind per input port into the core
+     * cache. The cache counts each kind, so a full kind only blocks its own
+     * moves; the item stays in the port until the cache has room again.
+     */
+    public static void depositInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
-
-        Seq<Building> factories = interior(core);
-        if(factories.isEmpty()) return;
 
         for(int x = core.boundsX; x < core.boundsX + core.boundsWidth; x++){
             for(int y = core.boundsY; y < core.boundsY + core.boundsHeight; y++){
                 Tile tile = world.tile(x, y);
                 if(tile == null || !(tile.build instanceof ItemInputPort.ItemInputPortBuild port)) continue;
 
-                //every item of the port gets its own move: an item without a
-                //target must not starve the items behind it
+                //every item of the port gets its own move: an item the cache
+                //cannot hold must not starve the items behind it
                 for(Item item : content.items()){
                     if(port.items.get(item) <= 0) continue;
-
-                    Building target = acceptingFactory(core, factories, item);
-                    if(target == null) continue;
+                    if(core.items.get(item) >= core.block.itemCapacity) continue;
 
                     port.removeStack(item, 1);
-                    target.handleItem(port, item);
+                    core.items.add(item, 1);
                 }
+            }
+        }
+    }
+
+    /**
+     * Moves at most one item of every kind from the core cache to each interior
+     * factory that consumes it and still accepts it. The interior scan lists a
+     * multi-tile factory once per tile, so each factory is fed once per tick.
+     */
+    public static void feedFactories(FactoryCore.FactoryCoreBuild core){
+        if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
+
+        Seq<Building> factories = interior(core);
+        if(factories.isEmpty()) return;
+
+        ObjectSet<Building> seen = new ObjectSet<>();
+
+        for(int i = 0; i < factories.size; i++){
+            Building factory = factories.get(i);
+            if(!seen.add(factory) || factory.items == null) continue;
+
+            //one move per kind per factory: a kind the factory took must not
+            //starve the kinds behind it
+            for(Item item : content.items()){
+                if(core.items.get(item) <= 0) continue;
+                if(!factory.block.consumesItem(item) || !factory.acceptItem(core, item)) continue;
+
+                core.items.remove(item, 1);
+                factory.handleItem(core, item);
             }
         }
     }
@@ -175,15 +208,6 @@ public class FactoryItemRouter{
             }
         }
         return out;
-    }
-
-    /** The first factory that consumes the item and still has room for it. */
-    private static Building acceptingFactory(Building core, Seq<Building> factories, Item item){
-        for(int i = 0; i < factories.size; i++){
-            Building factory = factories.get(i);
-            if(factory.block.consumesItem(item) && factory.acceptItem(core, item)) return factory;
-        }
-        return null;
     }
 
     /** Puts one item from the factory into the core cache; {@code false} when the cache is full. */

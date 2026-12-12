@@ -101,20 +101,25 @@ public class FactoryCore extends Block{
             //an unformed structure neither takes nor hands over anything, and nothing is
             //cached, so the first tick after it forms already routes
             if(formed){
-                //liquids move every tick: 300 units per second is five units per tick per
-                //port. Both directions drain the core into the ports before they collect
-                //new production, so a produced item or liquid is observable in the core
-                //cache first and only leaves it on the next tick
-                FactoryLiquidRouter.takeInputs(this);
-                FactoryLiquidRouter.routeOutputs(this);
-                FactoryLiquidRouter.collectOutputs(this);
+                //the core is the single cache of the structure, so one tick always
+                //runs the same order: deposit the ports into the cache, feed the
+                //factories from the cache, collect production into the cache, then
+                //drain the cache into the ports. Liquids move every tick (five units
+                //per port per liquid), items on the core's transfer timer (one item
+                //per port per item, one item per factory per item)
+                boolean itemTick = timer(timerItemTransfer, FactoryItemRouter.ticksPerItem);
 
-                //items move every tick too: 60 per second is one item per tick per port
-                if(timer(timerItemTransfer, FactoryItemRouter.ticksPerItem)){
-                    FactoryItemRouter.takeInputs(this);
-                    FactoryItemRouter.routeOutputs(this);
-                }
+                if(itemTick) FactoryItemRouter.depositInputs(this);
+                FactoryLiquidRouter.depositInputs(this);
+
+                if(itemTick) FactoryItemRouter.feedFactories(this);
+                FactoryLiquidRouter.feedFactories(this);
+
+                FactoryLiquidRouter.collectOutputs(this);
                 FactoryItemRouter.collectOutputs(this);
+
+                if(itemTick) FactoryItemRouter.routeOutputs(this);
+                FactoryLiquidRouter.routeOutputs(this);
             }
 
             //the panel has to keep a bar for every role liquid even when the cache

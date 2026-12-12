@@ -1,14 +1,17 @@
-"""Item routing and output filtering of an integrated factory (task #7).
+"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26).
 
-A formed structure moves items in three directions, and this module observes
-each of them from the game side:
+A formed structure has one cache, the core, and this module observes each leg of
+the path from the game side:
 
-* a neighbour pushes items into an item input port, up to 100 of each item;
-* the core pulls one item per port every tick (60 items/s), and only hands it to
-  a factory whose ``block.consumesItem(item)`` is true;
+* a neighbour pushes items into an item input port, up to 50 of each item;
+* the core pulls one item per held kind per port every tick (60 items/s) into its
+  own cache, then hands one item per kind per tick to every factory whose
+  ``block.consumesItem(item)`` is true, so an item the cache cannot hold waits in
+  the port and an item no factory wants waits in the core;
 * the core collects the factory's ``outputItems`` into its own cache first, and
   an output port only forwards what the core hands over: one item per port per
-  tick (60 items/s), and only when the port's filter accepts it;
+  tick (60 items/s), an empty filter accepts every item and a filter is a
+  whitelist;
 * the core cache holds 200 of each item, not 200 items in total.
 
 The sample factory is the vanilla ``surge-smelter``: 3x3, ``hasPower``, it
@@ -63,9 +66,9 @@ GENERATOR_ANCHOR = (3, 7)
 CAPACITY_PORT = (10, 20)
 CAPACITY_ROUTER = (10, 21)
 CAPACITY_ROUTER_2 = (11, 20)
-# a router pushes one item every 8 ticks. The port holds 100 of each item, so
-# 125 copper and 105 lead leave one stack short: the 101st item of each kind must
-# stay in its router instead of being stacked on top of the other item
+# a router pushes one item every 8 ticks. The port holds 50 of each item, so the
+# 51st item of each kind must stay in its router instead of being stacked on top
+# of the other item
 ROUTER_ITEMS = {"copper": 125}
 ROUTER_LEAD = {"lead": 105}
 # a vanilla container above the output port accepts items, so the outgoing
@@ -85,8 +88,13 @@ STORAGE_SEED = 201
 STORAGE_TICKS = 220
 
 
-def place_structure(fx):
-    """Builds the formed structure with its ports, smelter and power source."""
+def place_structure(fx, output=True):
+    """Builds the formed structure with its ports, smelter and power source.
+
+    ``output=False`` leaves the output port out, so the tile stays shell and the
+    frame is still closed. The core keeps items no factory wants in that variant,
+    because no unfiltered item output port can take them away.
+    """
     for dx in range(SIZE):
         for dy in range(SIZE):
             if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
@@ -95,14 +103,15 @@ def place_structure(fx):
     fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
     fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
     fx.place(INPUT_B[0], INPUT_B[1], ITEM_INPUT)
-    fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
+    if output:
+        fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
     fx.place(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], SURGE_SMELTER)
     fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], POWER_SOURCE)
 
 
-def place_and_scan(fx):
+def place_and_scan(fx, output=True):
     """Places the structure and ticks once, so the core has scanned it."""
-    place_structure(fx)
+    place_structure(fx, output=output)
     fx.tick(1)
 
 
@@ -141,7 +150,7 @@ def port_state(fx, anchor, fields=()):
 
 
 def test_item_input(fx):
-    """A port holds 100 of each item; the core drains only items a factory consumes."""
+    """A port holds 50 of each item; the core takes everything, factories only what they need."""
     fx.reset(48, 48)
     fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1], ITEM_INPUT)
     fx.place(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1], ROUTER)
@@ -150,20 +159,22 @@ def test_item_input(fx):
     # fixture's way of making real blocks push; the port is the building under test
     fx.set(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1], items=ROUTER_ITEMS)
     fx.set(CAPACITY_ROUTER_2[0], CAPACITY_ROUTER_2[1], items=ROUTER_LEAD)
-    # 125 pushes at one item every 8 ticks is 1000 ticks; 1100 leaves slack
+    # 50 pushes at one item every 8 ticks is 400 ticks; 1100 leaves slack
     fx.tick(1100)
 
     port = port_state(fx, CAPACITY_PORT)
-    check("item_input.capacity-item", port["items"].get("copper", 0), 100)
-    check("item_input.capacity-second-item", port["items"].get("lead", 0), 100)
-    check("item_input.capacity-total", port["itemsTotal"], 200)
+    check("item_input.capacity-item", port["items"].get("copper", 0), 50)
+    check("item_input.capacity-second-item", port["items"].get("lead", 0), 50)
+    check("item_input.capacity-total", port["itemsTotal"], 100)
     router = fx.building(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1])
-    check("item_input.neighbour-kept", router["items"].get("copper", 0), 25)
+    check("item_input.neighbour-kept", router["items"].get("copper", 0), 75)
     router_2 = fx.building(CAPACITY_ROUTER_2[0], CAPACITY_ROUTER_2[1])
-    check("item_input.neighbour-kept-second", router_2["items"].get("lead", 0), 5)
+    check("item_input.neighbour-kept-second", router_2["items"].get("lead", 0), 55)
 
     fx.reset(48, 48)
-    place_and_scan(fx)
+    # no item output port: an unfiltered one would drain the unwanted coal from
+    # the core again, and this case is about the input side reaching the core
+    place_and_scan(fx, output=False)
     check("item_input.formed", core_state(fx)["formed"], True)
 
     fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 5})
@@ -174,11 +185,40 @@ def test_item_input(fx):
     smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])
     check("item_input", smelter["items"].get("copper", 0), 5)
     check("item_input.port-drained", port_state(fx, INPUT_A)["itemsTotal"], 0)
-    # nothing consumes coal, so it stays in its port instead of vanishing into the core
-    check("item_input.coal-kept", port_state(fx, INPUT_B)["items"].get("coal", 0), 5)
-    check("item_input.no-coal-in-smelter", smelter["items"].get("coal", 0), 0)
+    check("item_input.unwanted-port-drained", port_state(fx, INPUT_B)["itemsTotal"], 0)
+    # nobody wants coal but the input still reaches the core instead of staying in
+    # the port, which is what "input enters the core first" means
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check("item_input.no-coal-in-core", core["items"].get("coal", 0), 0)
+    check("item_input.coal-in-core", core["items"].get("coal", 0), 5)
+    check("item_input.no-coal-in-smelter", smelter["items"].get("coal", 0), 0)
+
+
+def test_item_input_to_core_without_factory(fx):
+    """Without an interior factory, input items still reach the core (AC-4).
+
+    The structure has one item input port and no factory, so the port has no
+    direct consumer at all: the only place the 10 silicon can go is the core
+    cache. Thirty ticks are more than the ten ticks ten items need at one item
+    per tick. No item output port is placed either, otherwise the core would hand
+    the silicon on instead of keeping it.
+    """
+    fx.reset(48, 48)
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
+    fx.tick(1)
+    check("item_input_to_core.formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT_A[0], INPUT_A[1], items={"silicon": 10})
+    fx.tick(30)
+
+    check("item_input_to_core.port-empty", port_state(fx, INPUT_A)["itemsTotal"], 0)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("item_input_to_core.core", core["items"].get("silicon", 0), 10)
 
 
 def test_item_output(fx):
@@ -188,7 +228,7 @@ def test_item_output(fx):
     check("item_output.formed", core_state(fx)["formed"], True)
 
     seed_ingredients(fx)
-    # the 12 items cross the two ports in 42 ticks, then one 75-tick craft; 180 is enough
+    # the 12 items cross the two ports in a few ticks, then one 75-tick craft; 180 is enough
     fx.tick(180)
 
     out = port_state(fx, OUTPUT, fields=("filter",))
@@ -199,28 +239,38 @@ def test_item_output(fx):
           port_state(fx, INPUT_B)["itemsTotal"], 0)
 
     # a container against the port observes the outgoing direction and its rate:
-    # one item per tick is exactly 60 items in 60 ticks
+    # one item per tick is exactly 50 items in 50 ticks, which also fills the
+    # port's 50-per-kind capacity
     fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
-    fx.set(OUTPUT[0], OUTPUT[1], items={"surge-alloy": 100})
-    fx.tick(60)
+    fx.set(OUTPUT[0], OUTPUT[1], items={"surge-alloy": 50})
+    fx.tick(50)
 
     pushed = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"].get("surge-alloy", 0)
-    check("item_output.push-rate", pushed, 60)
-    check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 100 - pushed)
+    check("item_output.push-rate", pushed, 50)
+    check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 0)
 
 
 def test_item_output_via_core(fx):
     """The core hands items to the ports, and its filter decides what may leave.
 
-    The structure has no interior factory, so the core cache is the only source:
-    an item the port's filter does not name must stay in the core, and a
-    matching filter must let the port receive one item per tick (60 items/s).
-    This is the core-to-port direction of the aggregate path; the factory side,
-    where production lands in the core first, is ``test_item_filter``.
+    The structure has no interior factory, so the core cache is the only source.
+    An empty item filter accepts every item, so 100 copper in the core reach the
+    port at one item per tick until the port's 50-per-kind capacity is full: 50 in
+    the port and 50 left in the core after 60 ticks (AC-8). A filter that does not
+    name an item keeps that item in the core, and a matching filter lets the port
+    receive one item per tick up to the same capacity.
     """
     fx.reset(48, 48)
     place_bare(fx)
     check("item_output_via_core.formed", core_state(fx)["formed"], True)
+
+    # an empty item filter still forwards everything the core hands over
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 100})
+    fx.tick(60)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("item_output_via_core.empty-filter-port", out["items"].get("copper", 0), 50)
+    check("item_output_via_core.empty-filter-core", core["items"].get("copper", 0), 50)
 
     # a silicon filter does not name the alloy, so the core keeps it instead of
     # the port: the port is a channel, not a collector
@@ -230,15 +280,16 @@ def test_item_output_via_core(fx):
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check("item_output_via_core.filter-keeps", core["items"].get("surge-alloy", 0), 100)
-    check("item_output_via_core.filter-port-empty", out["itemsTotal"], 0)
+    check("item_output_via_core.filter-port-empty", out["items"].get("surge-alloy", 0), 0)
 
-    # the matching filter lets the core hand over one item per tick: 60 in 60 ticks
+    # the matching filter lets the core hand over one item per tick until the port
+    # is full: 50 in 60 ticks, the rest stays in the core
     fx.config(OUTPUT[0], OUTPUT[1], "surge-alloy")
     fx.tick(60)
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check("item_output_via_core.port-rate", out["items"].get("surge-alloy", 0), 60)
-    check("item_output_via_core.core-kept", core["items"].get("surge-alloy", 0), 40)
+    check("item_output_via_core.port-rate", out["items"].get("surge-alloy", 0), 50)
+    check("item_output_via_core.core-kept", core["items"].get("surge-alloy", 0), 50)
 
 
 def test_item_filter(fx):
@@ -414,10 +465,14 @@ def test_item_output_multi_route(fx):
     check("item_output_multi_route.copper-early", out["items"].get("copper", 0), 5)
     check("item_output_multi_route.lead-early", out["items"].get("lead", 0), 5)
 
+    # the port counts each kind separately, so both kinds reach their own 50
     fx.tick(55)
     out = port_state(fx, OUTPUT)
-    check("item_output_multi_route.copper-late", out["items"].get("copper", 0), 60)
-    check("item_output_multi_route.lead-late", out["items"].get("lead", 0), 60)
+    check("item_output_multi_route.copper-late", out["items"].get("copper", 0), 50)
+    check("item_output_multi_route.lead-late", out["items"].get("lead", 0), 50)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("item_output_multi_route.copper-kept", core["items"].get("copper", 0), 50)
+    check("item_output_multi_route.lead-kept", core["items"].get("lead", 0), 50)
 
 
 def test_item_output_multi_push(fx):
@@ -427,16 +482,16 @@ def test_item_output_multi_push(fx):
     fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
     fx.tick(1)
 
-    fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 100, "lead": 100})
-    fx.tick(60)
+    fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 50, "lead": 50})
+    fx.tick(50)
 
     container = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])
-    check("item_output_multi_push.copper", container["items"].get("copper", 0), 60)
-    check("item_output_multi_push.lead", container["items"].get("lead", 0), 60)
+    check("item_output_multi_push.copper", container["items"].get("copper", 0), 50)
+    check("item_output_multi_push.lead", container["items"].get("lead", 0), 50)
 
     out = port_state(fx, OUTPUT)
-    check("item_output_multi_push.copper-kept", out["items"].get("copper", 0), 40)
-    check("item_output_multi_push.lead-kept", out["items"].get("lead", 0), 40)
+    check("item_output_multi_push.copper-kept", out["items"].get("copper", 0), 0)
+    check("item_output_multi_push.lead-kept", out["items"].get("lead", 0), 0)
 
 
 # a 12x12 structure has an 8x8 interior, enough for two 2x2 graphite-presses
@@ -559,8 +614,8 @@ def test_item_supply_conservation(fx):
 
     The two consumers are surge-smelters fed only copper: they need four more
     ingredients and power, so they never craft and nothing is consumed. The 20
-    copper seeded in the port must still be exactly what the port and the two
-    factories hold after 60 ticks.
+    copper seeded in the port must still be exactly what the port, the core and
+    the two factories hold after 60 ticks.
     """
     fx.reset(48, 48)
     for dx in range(SUPPLY_SIZE):
@@ -579,8 +634,9 @@ def test_item_supply_conservation(fx):
     fx.tick(60)
 
     port = port_state(fx, SUPPLY_INPUT)["itemsTotal"]
+    core = fx.building(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1])["items"].get("copper", 0)
     a = held(fx, SUPPLY_PRESS_A, "copper")
     b = held(fx, SUPPLY_PRESS_B, "copper")
-    print(f"OBS item_supply.conservation port={port} a={a} b={b}")
-    check("item_supply.conserved", port + a + b, 20)
+    print(f"OBS item_supply.conservation port={port} core={core} a={a} b={b}")
+    check("item_supply.conserved", port + core + a + b, 20)
 

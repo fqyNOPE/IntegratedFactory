@@ -10,8 +10,8 @@ import mindustry.world.Block;
  *
  * <p>The port never pulls anything and never pushes anything, so it does not
  * need a tick: the core of the structure visits it every tick and moves one item
- * out. Its only rule is the capacity, which counts each item kind (100 of each
- * item, not 100 items in total), so a busy line backs up in the port instead of
+ * out. Its only rule is the capacity, which counts each item kind (50 of each
+ * item, not 50 items in total), so a busy line backs up in the port instead of
  * losing items while one kind is full.
  */
 public class ItemInputPort extends Block{
@@ -20,7 +20,7 @@ public class ItemInputPort extends Block{
         super(name);
         destructible = true;
         hasItems = true;
-        itemCapacity = 100;
+        itemCapacity = 50;
         //the core drains this port; the port itself has nothing to do every tick
         update = false;
     }
