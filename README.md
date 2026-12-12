@@ -2,7 +2,7 @@
 
 **集成工厂**是一个 Mindustry Java Mod 工程，目标是把多条生产线集成到紧凑的工厂结构中。
 
-当前状态：基于 [MindustryJavaModTemplate](https://github.com/Anuken/MindustryJavaModTemplate) 的初始骨架，已经可以构建，尚未加入方块、物品或单位。
+当前状态：已有六个方块（集成外壳、2×2 工厂核心、物品与流体输入/输出口），实现了结构判定、电网合并、物品与液体路由、输出口过滤与核心液体 bar。行为细节见 [docs/development-retro.md](docs/development-retro.md) 与 `REPO-CONTEXT.md`。
 
 ## 环境要求
 
@@ -38,3 +38,7 @@ src/integratedfactory/
 
 - Mindustry：`v160.8`
 - `minGameVersion`：`160`
+
+## 开发经验
+
+流程、任务拆分、验证方式与踩坑清单见 [docs/development-retro.md](docs/development-retro.md)。验收命令是 `python verification/run.py all`。
