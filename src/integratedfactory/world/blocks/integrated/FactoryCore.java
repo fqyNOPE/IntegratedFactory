@@ -8,9 +8,12 @@ import static mindustry.Vars.*;
 
 /**
  * The 2x2 core of an integrated factory. It owns the structure state, the power
- * graph and the routing caches; those behaviours arrive in later tasks.
+ * graph and item routing; the scans themselves live in {@link FactoryStructure}
+ * and {@link FactoryPower}, the item rules in {@link FactoryItemRouter}.
  */
 public class FactoryCore extends Block{
+    /** Timer slot for the core's item transfer, one move per {@link FactoryItemRouter#ticksPerItem}. */
+    public final int timerItemTransfer = timers++;
 
     public FactoryCore(String name){
         super(name);
@@ -55,6 +58,15 @@ public class FactoryCore extends Block{
             if(lastChange != world.tileChanges){
                 lastChange = world.tileChanges;
                 scanStructure();
+            }
+
+            //an unformed structure neither takes nor hands over items, and nothing is
+            //cached, so the first tick after it forms already routes
+            if(formed){
+                if(timer(timerItemTransfer, FactoryItemRouter.ticksPerItem)){
+                    FactoryItemRouter.takeInputs(this);
+                }
+                FactoryItemRouter.collectOutputs(this);
             }
         }
 

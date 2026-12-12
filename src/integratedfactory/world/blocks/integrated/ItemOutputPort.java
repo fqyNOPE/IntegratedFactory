@@ -1,10 +1,28 @@
 package integratedfactory.world.blocks.integrated;
 
+import arc.scene.ui.layout.Table;
+import arc.util.*;
+import arc.util.io.*;
+import mindustry.gen.Building;
+import mindustry.type.Item;
 import mindustry.world.Block;
+import mindustry.world.blocks.ItemSelection;
+
+import static mindustry.Vars.*;
 
 /**
- * A 1x1 port that buffers items produced by the structure and pushes them to
+ * A 1x1 port that buffers the items the structure produces and pushes them to
  * neighbouring blocks through an optional item filter.
+ *
+ * <p>The filter is a single-item whitelist, the same shape as the vanilla
+ * {@link mindustry.world.blocks.distribution.Sorter Sorter}: {@code config(Item)}
+ * sets it, a clear sets it back to {@code null}, and {@code null} lets every
+ * item through. The value is saved with the building and travels over the
+ * vanilla config channel, so no extra sync field is needed.
+ *
+ * <p>The port pushes one item every {@link FactoryItemRouter#ticksPerItem} ticks
+ * (10 items per second), only into a neighbour that accepts it. An item that no
+ * neighbour accepts stays in the port; the port does not void it.
  */
 public class ItemOutputPort extends Block{
 
@@ -13,5 +31,54 @@ public class ItemOutputPort extends Block{
         destructible = true;
         hasItems = true;
         itemCapacity = 20;
+        //pushing one item per tick window needs an update of its own
+        update = true;
+        configurable = true;
+        saveConfig = true;
+        clearOnDoubleTap = true;
+
+        config(Item.class, (ItemOutputPortBuild build, Item item) -> build.filter = item);
+        configClear((ItemOutputPortBuild build) -> build.filter = null);
+    }
+
+    public class ItemOutputPortBuild extends Building{
+        /** The only item this port lets through; {@code null} means no filter. */
+        public @Nullable Item filter;
+
+        @Override
+        public boolean acceptItem(Building source, Item item){
+            return (filter == null || filter == item) && items.total() < itemCapacity;
+        }
+
+        @Override
+        public void updateTile(){
+            //the vanilla dump() pushes one item to a neighbour that accepts it and
+            //leaves it in this inventory when none does; the timer caps the rate
+            if(items.total() > 0 && timer(timerDump, FactoryItemRouter.ticksPerItem)){
+                dump();
+            }
+        }
+
+        @Override
+        public Item config(){
+            return filter;
+        }
+
+        @Override
+        public void buildConfiguration(Table table){
+            ItemSelection.buildTable(ItemOutputPort.this, table, content.items(), () -> filter, this::configure, selectionRows, selectionColumns);
+        }
+
+        @Override
+        public void write(Writes write){
+            super.write(write);
+            write.s(filter == null ? -1 : filter.id);
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            filter = content.item(read.s());
+        }
     }
 }
