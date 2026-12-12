@@ -29,10 +29,11 @@ import static mindustry.Vars.*;
  * item through. The value is saved with the building and travels over the
  * vanilla config channel, so no extra sync field is needed.
  *
- * <p>The port pushes one item every {@link FactoryItemRouter#ticksPerItem} ticks
- * (60 items per second), only into a neighbour that accepts it. An item that no
- * neighbour accepts stays in the port; the port does not void it. The capacity
- * counts each item kind (100 of each), so one kind cannot fill the whole port.
+ * <p>The port pushes one item of every kind it holds every
+ * {@link FactoryItemRouter#ticksPerItem} ticks (60 items per second per kind),
+ * only into a neighbour that accepts it. An item that no neighbour accepts stays
+ * in the port; the port does not void it. The capacity counts each item kind
+ * (100 of each), so one kind cannot fill the whole port.
  */
 public class ItemOutputPort extends Block{
 
@@ -62,10 +63,14 @@ public class ItemOutputPort extends Block{
 
         @Override
         public void updateTile(){
-            //the vanilla dump() pushes one item to a neighbour that accepts it and
-            //leaves it in this inventory when none does; the timer caps the rate
-            if(items.total() > 0 && timer(timerDump, FactoryItemRouter.ticksPerItem)){
-                dump();
+            //one dump per held kind: dump(item) pushes one item to a neighbour that
+            //accepts it and leaves it here when none does, and the timer caps each
+            //kind at the same rate. Dumping once for the whole inventory would let
+            //the first kind starve the others.
+            if(items.total() <= 0 || !timer(timerDump, FactoryItemRouter.ticksPerItem)) return;
+
+            for(Item item : content.items()){
+                if(items.get(item) > 0) dump(item);
             }
         }
 

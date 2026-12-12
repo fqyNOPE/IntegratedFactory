@@ -5,7 +5,6 @@ import mindustry.gen.Building;
 import mindustry.type.*;
 import mindustry.world.Tile;
 import mindustry.world.blocks.production.GenericCrafter;
-import mindustry.world.modules.ItemModule;
 
 import static mindustry.Vars.*;
 
@@ -18,19 +17,21 @@ import static mindustry.Vars.*;
  * else:
  *
  * <ul>
- * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls from every item
- * input port of the rectangle (frame or interior) and hands the item to an
- * interior factory whose {@code block.consumesItem(item)} is true. When no
- * factory consumes it the item stays in the port: an item that nobody wants is
- * never dropped.</li>
+ * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls every item held by
+ * an item input port of the rectangle (frame or interior) and hands each one to
+ * an interior factory whose {@code block.consumesItem(item)} is true. An item no
+ * factory wants stays in the port and does not stop the other items of the same
+ * port: an item that nobody wants is never dropped.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputItems} (or the single {@code outputItem}) of every
  * {@link GenericCrafter} in the interior and moves what that factory holds into
- * the core cache. When the cache is full the item stays in the factory.</li>
- * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item per
- * output port per tick out of the core cache: a port whose filter names the
- * item wins, an unfiltered port wins next. An item no port accepts stays in the
- * core, which is what makes the filtered ports a whitelist instead of a sink.</li>
+ * the core cache, one item per output kind per tick. When that kind is full the
+ * item stays in the factory.</li>
+ * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of every
+ * held kind per output port per tick out of the core cache: a port whose filter
+ * names the item wins, an unfiltered port takes every item next. An item no port
+ * accepts stays in the core, which is what makes the filtered ports a whitelist
+ * instead of a sink.</li>
  * <li>Nothing here pushes items out of the structure. An item output port does
  * that itself, in its own {@code updateTile()}.</li>
  * </ul>
@@ -53,7 +54,7 @@ public class FactoryItemRouter{
     private FactoryItemRouter(){
     }
 
-    /** Moves at most one item per input port to a factory that consumes it. */
+    /** Moves at most one item of every held kind per input port to a factory that consumes it. */
     public static void takeInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -65,19 +66,22 @@ public class FactoryItemRouter{
                 Tile tile = world.tile(x, y);
                 if(tile == null || !(tile.build instanceof ItemInputPort.ItemInputPortBuild port)) continue;
 
-                Item item = firstItem(port.items);
-                if(item == null) continue;
+                //every item of the port gets its own move: an item without a
+                //target must not starve the items behind it
+                for(Item item : content.items()){
+                    if(port.items.get(item) <= 0) continue;
 
-                Building target = acceptingFactory(core, factories, item);
-                if(target == null) continue;
+                    Building target = acceptingFactory(core, factories, item);
+                    if(target == null) continue;
 
-                port.removeStack(item, 1);
-                target.handleItem(port, item);
+                    port.removeStack(item, 1);
+                    target.handleItem(port, item);
+                }
             }
         }
     }
 
-    /** Moves one produced item per factory into the core cache; the ports drain it from there. */
+    /** Moves one produced item of every output kind per factory into the core cache; the ports drain it from there. */
     public static void collectOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -89,9 +93,10 @@ public class FactoryItemRouter{
             if(!(factory.block instanceof GenericCrafter crafter) || factory.items == null) continue;
 
             if(crafter.outputItems != null){
+                //one item per output kind per tick: a successful kind must not
+                //starve the kinds behind it
                 for(ItemStack output : crafter.outputItems){
-                    //at most one item per factory per tick; the next tick reaches the next stack
-                    if(collect(core, factory, output.item)) break;
+                    collect(core, factory, output.item);
                 }
             }else if(crafter.outputItem != null){
                 collect(core, factory, crafter.outputItem.item);
@@ -100,9 +105,10 @@ public class FactoryItemRouter{
     }
 
     /**
-     * Moves one item per output port per tick out of the core cache. A port only
-     * receives an item its filter allows, so a filtered port is a whitelist for
-     * what leaves the core, and the item waits in the core otherwise.
+     * Moves one item of every held kind per output port per tick out of the core
+     * cache. A filtered port only receives the item its filter names; an
+     * unfiltered port receives every item the core holds, each at its own rate.
+     * An item no port accepts waits in the core.
      */
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -121,8 +127,10 @@ public class FactoryItemRouter{
             ItemOutputPort.ItemOutputPortBuild port = ports.get(i);
             if(port.filter != null) continue;
 
+            //one push per item, not one push per port: the first item to
+            //succeed must not starve the others
             for(Item item : content.items()){
-                if(push(core, port, item)) break;
+                push(core, port, item);
             }
         }
     }
@@ -158,15 +166,6 @@ public class FactoryItemRouter{
             }
         }
         return out;
-    }
-
-    /** The first item held by the module, in content order; {@code null} when it is empty. */
-    private static Item firstItem(ItemModule items){
-        if(items == null) return null;
-        for(Item item : content.items()){
-            if(items.get(item) > 0) return item;
-        }
-        return null;
     }
 
     /** The first factory that consumes the item and still has room for it. */

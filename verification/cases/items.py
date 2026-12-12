@@ -342,3 +342,99 @@ def test_item_core_storage(fx):
     press = fx.building(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1])
     check("item_core_storage.graphite-refused", press["items"].get("graphite", 0), STORAGE_SEED - 200)
 
+
+def place_two_factory_structure(fx):
+    """Builds the 10x10 structure of two factories and one item input port."""
+    for dx in range(STORAGE_SIZE):
+        for dy in range(STORAGE_SIZE):
+            if dx < 2 or dy < 2 or dx >= STORAGE_SIZE - 2 or dy >= STORAGE_SIZE - 2:
+                fx.place(STORAGE_ORIGIN[0] + dx, STORAGE_ORIGIN[1] + dy, SHELL)
+
+    fx.place(STORAGE_CORE_ANCHOR[0], STORAGE_CORE_ANCHOR[1], CORE)
+    fx.place(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1], SURGE_SMELTER)
+    fx.place(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1], GRAPHITE_PRESS)
+    fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
+    fx.tick(1)
+
+
+def test_item_input_multi(fx):
+    """One item input port hands every held item to a factory (task #14).
+
+    Copper and lead both go to the smelter, which consumes both but cannot start
+    a craft without the other two ingredients, so each kind accumulates at one
+    item per tick. Before the fix only copper moved while it existed.
+    """
+    fx.reset(48, 48)
+    place_and_scan(fx)
+    check("item_input_multi.formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 10, "lead": 10})
+    fx.tick(5)
+
+    smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])
+    check("item_input_multi.copper-early", smelter["items"].get("copper", 0), 5)
+    check("item_input_multi.lead-early", smelter["items"].get("lead", 0), 5)
+
+    fx.tick(55)
+    smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])
+    check("item_input_multi.copper-late", smelter["items"].get("copper", 0), 10)
+    check("item_input_multi.lead-late", smelter["items"].get("lead", 0), 10)
+    check("item_input_multi.port-drained", port_state(fx, INPUT_A)["itemsTotal"], 0)
+
+
+def test_item_input_multi_two_consumers(fx):
+    """One input port sends each item to its own consumer (task #14)."""
+    fx.reset(48, 48)
+    place_two_factory_structure(fx)
+    check("item_input_multi_two_consumers.formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 10, "coal": 10})
+    fx.tick(5)
+
+    smelter = fx.building(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1])
+    press = fx.building(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1])
+    check("item_input_multi_two_consumers.smelter", smelter["items"].get("copper", 0) > 0, True)
+    check("item_input_multi_two_consumers.press", press["items"].get("coal", 0) > 0, True)
+
+
+def test_item_output_multi_route(fx):
+    """The core hands every held item to an unfiltered output port (task #14).
+
+    The port has no neighbour, so it only collects; each kind must arrive at one
+    item per tick.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("item_output_multi_route.formed", core_state(fx)["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 100, "lead": 100})
+    fx.tick(5)
+
+    out = port_state(fx, OUTPUT)
+    check("item_output_multi_route.copper-early", out["items"].get("copper", 0), 5)
+    check("item_output_multi_route.lead-early", out["items"].get("lead", 0), 5)
+
+    fx.tick(55)
+    out = port_state(fx, OUTPUT)
+    check("item_output_multi_route.copper-late", out["items"].get("copper", 0), 60)
+    check("item_output_multi_route.lead-late", out["items"].get("lead", 0), 60)
+
+
+def test_item_output_multi_push(fx):
+    """An unfiltered output port pushes every held item to an accepting neighbour."""
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    fx.tick(1)
+
+    fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 100, "lead": 100})
+    fx.tick(60)
+
+    container = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])
+    check("item_output_multi_push.copper", container["items"].get("copper", 0), 60)
+    check("item_output_multi_push.lead", container["items"].get("lead", 0), 60)
+
+    out = port_state(fx, OUTPUT)
+    check("item_output_multi_push.copper-kept", out["items"].get("copper", 0), 40)
+    check("item_output_multi_push.lead-kept", out["items"].get("lead", 0), 40)
+

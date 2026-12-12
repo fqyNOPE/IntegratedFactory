@@ -30,9 +30,9 @@ import static mindustry.Vars.*;
  * and travels over the vanilla config channel, so no extra sync field is
  * needed.
  *
- * <p>The port pushes five units every tick (300 liquid/s), only into a neighbour
- * that accepts the liquid. A liquid that no neighbour accepts stays in the
- * port; the port does not void it.
+ * <p>The port pushes five units of every liquid it holds every tick (300
+ * liquid/s per kind), only into a neighbour that accepts the liquid. A liquid
+ * that no neighbour accepts stays in the port; the port does not void it.
  */
 public class LiquidOutputPort extends Block{
 
@@ -62,10 +62,19 @@ public class LiquidOutputPort extends Block{
 
         @Override
         public void updateTile(){
-            Liquid liquid = allowedLiquid();
-            if(liquid == null) return;
+            //every allowed liquid gets its own five-unit push, so a second kind
+            //is not left waiting behind the first one forever
+            for(Liquid liquid : content.liquids()){
+                if(liquids.get(liquid) > 0f && (filter == null || filter == liquid)){
+                    push(liquid);
+                }
+            }
+        }
 
-            //the port pushes a fixed five units per tick, so its rate is exactly 300 liquid/s
+        /** Pushes up to five units of this liquid to the neighbours that accept it. */
+        private void push(Liquid liquid){
+            //the port pushes a fixed five units per liquid per tick, so its rate
+            //is exactly 300 liquid/s per kind
             float remaining = Math.min(FactoryLiquidRouter.liquidPerTick, liquids.get(liquid));
 
             for(int i = 0; i < proximity.size && remaining > 0.0001f; i++){
@@ -84,14 +93,6 @@ public class LiquidOutputPort extends Block{
                 liquids.remove(liquid, flow);
                 remaining -= flow;
             }
-        }
-
-        /** The first held liquid this port's filter allows, in content order; {@code null} when none. */
-        private @Nullable Liquid allowedLiquid(){
-            for(Liquid liquid : content.liquids()){
-                if(liquids.get(liquid) > 0f && (filter == null || filter == liquid)) return liquid;
-            }
-            return null;
         }
 
         @Override

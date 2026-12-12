@@ -18,27 +18,28 @@ import static mindustry.Vars.*;
  * else:
  *
  * <ul>
- * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls from every liquid
- * input port of the rectangle (frame or interior) and hands the liquid to an
- * interior factory whose {@code block.consumesLiquid(liquid)} is true. When no
- * factory consumes it the liquid stays in the port: a liquid that nobody wants
- * is never dropped.</li>
+ * <li>{@link #takeInputs(FactoryCore.FactoryCoreBuild)} pulls every liquid held
+ * by a liquid input port of the rectangle (frame or interior) and hands each one
+ * to an interior factory whose {@code block.consumesLiquid(liquid)} is true. A
+ * liquid no factory wants stays in the port and does not stop the other liquids
+ * of the same port: a liquid that nobody wants is never dropped.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputLiquids} (or the single {@code outputLiquid}) of every
  * {@link GenericCrafter} in the interior and moves what that factory holds into
- * the core cache. When the cache is full the liquid stays in the factory.</li>
+ * the core cache. The cache holds 500 units of each liquid, so one kind cannot
+ * fill it; when that kind is full the liquid stays in the factory.</li>
  * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves up to five units
- * per output port per tick out of the core cache: a port whose filter names the
- * liquid wins, an unfiltered port wins next. A liquid no port accepts stays in
- * the core, which is what makes the filtered ports a whitelist instead of a
- * sink.</li>
+ * of every held liquid per output port per tick out of the core cache: a port
+ * whose filter names the liquid wins, an unfiltered port takes every liquid
+ * next. A liquid no port accepts stays in the core, which is what makes the
+ * filtered ports a whitelist instead of a sink.</li>
  * <li>Nothing here pushes liquid out of the structure. A liquid output port
  * does that itself, in its own {@code updateTile()}.</li>
  * </ul>
  *
- * <p>The spec asks for 300 liquid per second per port, which at 60 ticks per
- * second is five units per tick; all three directions therefore run every tick
- * instead of on a timer. The caller drains the core into the ports before it
+ * <p>The spec asks for 300 liquid per second per liquid and port, which at 60
+ * ticks per second is five units per tick; all three directions therefore run
+ * every tick instead of on a timer. The caller drains the core into the ports before it
  * collects new production, so a freshly produced liquid is always visible in
  * the core first. Everything depends on the scan, so a caller only routes while
  * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
@@ -52,7 +53,7 @@ public class FactoryLiquidRouter{
     private FactoryLiquidRouter(){
     }
 
-    /** Moves up to {@code liquidPerTick} units per input port to a factory that consumes it. */
+    /** Moves up to {@code liquidPerTick} units of every held liquid per input port to a factory that consumes it. */
     public static void takeInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -64,19 +65,22 @@ public class FactoryLiquidRouter{
                 Tile tile = world.tile(x, y);
                 if(tile == null || !(tile.build instanceof LiquidInputPort.LiquidInputPortBuild port)) continue;
 
-                Liquid liquid = firstLiquid(port.liquids);
-                if(liquid == null) continue;
+                //every liquid of the port gets its own five-unit move: a liquid
+                //without a target must not starve the liquids behind it
+                for(Liquid liquid : content.liquids()){
+                    float available = Math.min(liquidPerTick, port.liquids.get(liquid));
+                    if(available <= 0f) continue;
 
-                float available = Math.min(liquidPerTick, port.liquids.get(liquid));
-                Building target = acceptingFactory(core, factories, liquid);
-                if(target == null) continue;
+                    Building target = acceptingFactory(core, factories, liquid);
+                    if(target == null) continue;
 
-                //the default acceptLiquid() ignores capacity, so cap the move here
-                float flow = Math.min(available, target.block.liquidCapacity - target.liquids.get(liquid));
-                if(flow <= 0f) continue;
+                    //the default acceptLiquid() ignores capacity, so cap the move here
+                    float flow = Math.min(available, target.block.liquidCapacity - target.liquids.get(liquid));
+                    if(flow <= 0f) continue;
 
-                port.liquids.remove(liquid, flow);
-                target.handleLiquid(core, liquid, flow);
+                    port.liquids.remove(liquid, flow);
+                    target.handleLiquid(core, liquid, flow);
+                }
             }
         }
     }
@@ -103,9 +107,10 @@ public class FactoryLiquidRouter{
     }
 
     /**
-     * Moves up to one tick's worth per output port out of the core cache. A port
-     * only receives a liquid its filter allows, so a filtered port is a whitelist
-     * for what leaves the core, and the liquid waits in the core otherwise.
+     * Moves up to one tick's worth of every held liquid per output port out of
+     * the core cache. A filtered port only receives the liquid its filter names;
+     * an unfiltered port receives every liquid the core holds, each at its own
+     * rate. A liquid no port accepts waits in the core.
      */
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -124,13 +129,19 @@ public class FactoryLiquidRouter{
             LiquidOutputPort.LiquidOutputPortBuild port = ports.get(i);
             if(port.filter != null) continue;
 
+            //one push per liquid, not one push per port: the first liquid to
+            //succeed must not starve the others
             for(Liquid liquid : content.liquids()){
-                if(push(core, port, liquid)) break;
+                push(core, port, liquid);
             }
         }
     }
 
-    /** The total amount of liquid held by the module; every liquid counts towards the capacity. */
+    /**
+     * The total amount of liquid held by the module; every liquid counts towards
+     * the capacity. The ports use this for their 500-unit total, while the core
+     * limits each liquid kind separately.
+     */
     public static float total(LiquidModule liquids){
         if(liquids == null) return 0f;
 
@@ -139,16 +150,6 @@ public class FactoryLiquidRouter{
             sum += liquids.get(liquid);
         }
         return sum;
-    }
-
-    /** The first liquid held by the module, in content order; {@code null} when it is empty. */
-    public static Liquid firstLiquid(LiquidModule liquids){
-        if(liquids == null) return null;
-
-        for(Liquid liquid : content.liquids()){
-            if(liquids.get(liquid) > 0f) return liquid;
-        }
-        return null;
     }
 
     /** The liquid output ports of the whole rectangle, frame and interior alike, in tile order. */
@@ -182,8 +183,8 @@ public class FactoryLiquidRouter{
         float available = Math.min(liquidPerTick, factory.liquids.get(liquid));
         if(available <= 0f) return;
 
-        //the core's capacity counts every liquid together, so cap the move here
-        float flow = Math.min(available, core.block.liquidCapacity - total(core.liquids));
+        //the core's capacity counts each liquid kind, so one kind cannot fill it
+        float flow = Math.min(available, core.block.liquidCapacity - core.liquids.get(liquid));
         if(flow <= 0f) return;
 
         core.handleLiquid(factory, liquid, flow);
@@ -196,7 +197,9 @@ public class FactoryLiquidRouter{
         if(!port.acceptLiquid(core, liquid)) return false;
 
         float flow = Math.min(liquidPerTick, core.liquids.get(liquid));
-        flow = Math.min(flow, port.block.liquidCapacity - port.liquids.get(liquid));
+        //the port's 500-unit capacity counts every liquid together, so cap the
+        //move by the port's remaining total, not by this liquid's own slot
+        flow = Math.min(flow, port.block.liquidCapacity - total(port.liquids));
         if(flow <= 0f) return false;
 
         port.handleLiquid(core, liquid, flow);

@@ -31,6 +31,7 @@ public class FactoryCore extends Block{
         //the capacity counts each item kind, not the total: see FactoryItemRouter
         itemCapacity = 200;
         hasLiquids = true;
+        //the capacity counts each liquid kind, not the total: see FactoryLiquidRouter
         liquidCapacity = 500f;
 
         //the core itself neither consumes nor produces power; it only merges the

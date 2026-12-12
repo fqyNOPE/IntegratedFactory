@@ -9,10 +9,12 @@ each of them from the game side:
   to a factory whose ``block.consumesLiquid(liquid)`` is true;
 * the core collects the factory's ``outputLiquids`` into its own cache first;
   a liquid output port only forwards what the core hands over, five units per
-  port per tick (300 liquid/s), and only when its filter accepts the liquid;
-* the liquid output port pushes five units per tick (300 liquid/s) to a
-  neighbour that accepts the liquid, and its filter is a single-liquid whitelist;
-* the core cache holds 500 units of liquid in total.
+  liquid per port per tick (300 liquid/s per kind), and only when its filter
+  accepts the liquid;
+* the liquid output port pushes five units of every liquid it holds per tick
+  (300 liquid/s per kind) to a neighbour that accepts the liquid, and its filter
+  is a single-liquid whitelist;
+* the core cache holds 500 units of each liquid, not 500 units in total.
 
 The sample factory is the vanilla ``electrolyzer``: 3x3, ``hasPower``,
 ``hasLiquids``, it consumes water 10/60 per tick and 1 power per tick, and it
@@ -50,6 +52,15 @@ LIQUID_TANK = "liquid-tank"
 WATER = "water"
 OZONE = "ozone"
 HYDROGEN = "hydrogen"
+ARKYCITE = "arkycite"
+SLAG = "slag"
+
+# a generator that consumes both arkycite and ozone, so one input port can feed
+# two liquids to the same factory
+CHAMBER = "chemical-combustion-chamber"
+# a 2x2 crafter that outputs slag, used as the third liquid a full core must
+# still be able to collect
+MELTER = "melter"
 
 # 8x8 structure with a two-tile-thick frame, the layout of items.py and power.py
 BAND = 2
@@ -63,6 +74,11 @@ OUTPUT = (9, 4)
 # 3x3 electrolyzer, anchored on its center tile: it occupies 7..9 x 6..8 and
 # stays inside the 4x4 interior
 ELECTROLYZER_ANCHOR = (8, 7)
+# 3x3 chemical-combustion-chamber, anchored on its center tile: it occupies
+# 7..9 x 7..9 and stays inside the 4x4 interior
+CHAMBER_ANCHOR = (8, 8)
+# 2x2 melter, anchored on its lower-left tile: it occupies 8..9 x 8..9
+MELTER_ANCHOR = (8, 8)
 # outside the frame, adjacent to the core's lower-left tile
 GENERATOR_ANCHOR = (3, 7)
 # outside the frame, directly above the liquid input port
@@ -84,6 +100,14 @@ PUSH_EXPECTED = 300
 
 # the core cache case seeds one factory far past the 500-unit core capacity
 STORAGE_SEED = 1000
+
+
+def place_frame(fx):
+    """Places only the 8x8 two-tile-thick shell frame."""
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
 
 
 def place_structure(fx):
@@ -235,12 +259,12 @@ def test_liquid_filter(fx):
 
 
 def test_liquid_core_storage(fx):
-    """The core holds 500 units of liquid in total; the rest waits in the factory.
+    """The core holds 500 units of each liquid; the rest waits in the factory.
 
     The structure has no liquid output port, so the electrolyzer's ozone can only
     go into the core cache. The electrolyzer is seeded with 1000 units, which is
-    more than the core's 500-unit capacity: after enough ticks the core must be
-    exactly full and the remaining 500 units must still be in the factory.
+    more than the core's 500-unit-per-liquid capacity: after enough ticks the core
+    must be exactly full and the remaining 500 units must still be in the factory.
     """
     fx.reset(48, 48)
     for dx in range(SIZE):
@@ -261,3 +285,171 @@ def test_liquid_core_storage(fx):
     check_close("liquid_core_storage.core", liquid(core, OZONE), 500.0)
     electrolyzer = fx.building(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1])
     check_close("liquid_core_storage.factory-kept", liquid(electrolyzer, OZONE), STORAGE_SEED - 500)
+
+
+def test_liquid_output_multi(fx):
+    """One unfiltered output port carries every liquid the core holds (task #14).
+
+    The core holds ozone and hydrogen; ozone is topped back up on every tick so it
+    can never be the reason hydrogen stops moving. Both liquids must reach the
+    port at five units per liquid per tick, and hydrogen must still be there
+    after sixty ticks.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_output_multi.formed", core_state(fx)["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    for _ in range(5):
+        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+        fx.tick(1)
+
+    out = port_state(fx, OUTPUT)
+    check("liquid_output_multi.hydrogen-early", liquid(out, HYDROGEN) > 0, True)
+    check_close("liquid_output_multi.ozone-rate", liquid(out, OZONE), 25.0, tolerance=0.05)
+    check_close("liquid_output_multi.hydrogen-rate", liquid(out, HYDROGEN), 25.0, tolerance=0.05)
+
+    for _ in range(55):
+        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+        fx.tick(1)
+
+    out = port_state(fx, OUTPUT)
+    check("liquid_output_multi.hydrogen-late", liquid(out, HYDROGEN) > 0, True)
+
+
+def test_liquid_output_multi_conservation(fx):
+    """Routing from the core to the port neither creates nor voids liquid."""
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    fx.tick(10)
+
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    total = liquid(core, OZONE) + liquid(core, HYDROGEN) + liquid(out, OZONE) + liquid(out, HYDROGEN)
+    check_close("liquid_output_multi.conserved", total, 500.0, tolerance=0.05)
+
+
+def test_liquid_output_single_control(fx):
+    """Control: one liquid still moves 300 units in 60 ticks through an unfiltered port."""
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 400})
+    fx.tick(60)
+    check_close("liquid_output_single.port-rate", liquid(port_state(fx, OUTPUT), OZONE), 300.0, tolerance=0.05)
+
+
+def test_liquid_output_multi_two_ports(fx):
+    """Two unfiltered output ports both carry every liquid the core holds (task #14)."""
+    fx.reset(48, 48)
+    place_bare(fx)
+    second = INPUT
+    fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.tick(1)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    for _ in range(5):
+        fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+        fx.tick(1)
+
+    first = port_state(fx, OUTPUT)
+    other = port_state(fx, second)
+    check("liquid_output_multi_two_ports.hydrogen", liquid(first, HYDROGEN) > 0 and liquid(other, HYDROGEN) > 0, True)
+    check_close("liquid_output_multi_two_ports.first-rate", liquid(first, HYDROGEN), 25.0, tolerance=0.05)
+    check_close("liquid_output_multi_two_ports.second-rate", liquid(other, HYDROGEN), 25.0, tolerance=0.05)
+
+
+def test_liquid_filtered_ports_control(fx):
+    """Control: two filtered ports still receive 250 each in 60 ticks (task #14)."""
+    fx.reset(48, 48)
+    place_bare(fx)
+    second = INPUT
+    fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.config(second[0], second[1], HYDROGEN, kind="liquid")
+    fx.tick(1)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    fx.tick(60)
+
+    ozone_port = port_state(fx, OUTPUT)
+    hydrogen_port = port_state(fx, second)
+    check_close("liquid_filtered_ports.ozone", liquid(ozone_port, OZONE), 250.0, tolerance=0.05)
+    check_close("liquid_filtered_ports.hydrogen", liquid(hydrogen_port, HYDROGEN), 250.0, tolerance=0.05)
+    check(
+        "liquid_filtered_ports.whitelist",
+        liquid(ozone_port, HYDROGEN) == 0 and liquid(hydrogen_port, OZONE) == 0,
+        True,
+    )
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close(
+        "liquid_filtered_ports.conserved",
+        liquid(core, OZONE) + liquid(core, HYDROGEN)
+        + liquid(ozone_port, OZONE) + liquid(hydrogen_port, HYDROGEN),
+        500.0,
+        tolerance=0.05,
+    )
+
+
+def test_liquid_input_multi(fx):
+    """One input port feeds both of the chamber's liquids (task #14).
+
+    The port holds arkycite and ozone; the chamber consumes both. Before the fix
+    only the first liquid in content order ever moved, so the chamber's ozone
+    stayed at zero.
+    """
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(INPUT[0], INPUT[1], LIQUID_INPUT)
+    fx.place(CHAMBER_ANCHOR[0], CHAMBER_ANCHOR[1], CHAMBER)
+    fx.tick(1)
+    check("liquid_input_multi.formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT[0], INPUT[1], liquids={ARKYCITE: 200, OZONE: 200})
+    fx.tick(5)
+    chamber = fx.building(CHAMBER_ANCHOR[0], CHAMBER_ANCHOR[1])
+    check("liquid_input_multi.arkycite-early", liquid(chamber, ARKYCITE) > 0, True)
+    check("liquid_input_multi.ozone-early", liquid(chamber, OZONE) > 0, True)
+
+    fx.tick(55)
+    chamber = fx.building(CHAMBER_ANCHOR[0], CHAMBER_ANCHOR[1])
+    check("liquid_input_multi.arkycite-late", liquid(chamber, ARKYCITE) > 0, True)
+    check("liquid_input_multi.ozone-late", liquid(chamber, OZONE) > 0, True)
+
+
+def test_liquid_core_multi_capacity(fx):
+    """The core holds 500 units of every liquid, not 500 units in total (task #14)."""
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.tick(1)
+    check("liquid_core_multi_capacity.formed", core_state(fx)["formed"], True)
+
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={OZONE: 1000, HYDROGEN: 1000})
+    # five units per liquid per tick; 120 ticks request 600 of each, more than 500
+    fx.tick(120)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_core_multi_capacity.ozone", liquid(core, OZONE), 500.0)
+    check_close("liquid_core_multi_capacity.hydrogen", liquid(core, HYDROGEN), 500.0)
+
+
+def test_liquid_core_third_liquid(fx):
+    """A third liquid is still collected into a core that already holds 500 of two others."""
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(MELTER_ANCHOR[0], MELTER_ANCHOR[1], MELTER)
+    fx.tick(1)
+    check("liquid_core_third_liquid.formed", core_state(fx)["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 500, HYDROGEN: 500})
+    fx.set(MELTER_ANCHOR[0], MELTER_ANCHOR[1], liquids={SLAG: 1000})
+    fx.tick(120)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_core_third_liquid.slag", liquid(core, SLAG), 500.0)
+    check_close("liquid_core_third_liquid.ozone-kept", liquid(core, OZONE), 500.0)
+    check_close("liquid_core_third_liquid.hydrogen-kept", liquid(core, HYDROGEN), 500.0)
