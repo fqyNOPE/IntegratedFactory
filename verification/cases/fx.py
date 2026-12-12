@@ -1,11 +1,12 @@
-"""Transfer, glow and ambient effect counters of an integrated factory (task #27).
+"""Transfer, glow and ambient effect counters of an integrated factory (tasks #27, #28).
 
 The three visuals of this task are client-only, but their *emissions* are
 observable state of the core, so the throttle rule can be asserted headless:
 
 * every successful move between the core and an interior factory emits at most
-  one effect per ``(core, target building, direction)`` every 6 ticks; the two
-  directions count separately, and the throttle state is dropped by a rescan;
+  one effect per ``(core, target building, direction)`` every 6 ticks for items
+  and every 30 ticks for liquids; the two directions count separately, and the
+  throttle state is dropped by a rescan;
 * the counters are incremented even though headless has no renderer, which is
   exactly what lets this module observe them. Ambient motes are the exception:
   they need a renderer, so they stay at zero here and are asserted in the client
@@ -14,9 +15,10 @@ observable state of the core, so the throttle rule can be asserted headless:
   keeps passing unchanged.
 
 The supply idiom is the one of ``items.py``: the fixture puts one item (or one
-tick's water) into the core, ticks a whole 6-tick window and repeats. One
-successful move per window is all the throttle allows to be counted, so ten
-windows of 60 ticks produce ten emissions per key.
+tick's water) into the core, ticks a whole window and repeats. One successful
+move per window is all the throttle allows to be counted, so ten item windows of
+60 ticks produce ten emissions per key, while the 30-tick liquid window produces
+about two.
 
     python verification/run.py fx
 
@@ -59,13 +61,16 @@ STORAGE_CORE_ANCHOR = (4, 7)
 STORAGE_SMELTER_ANCHOR = (7, 7)
 STORAGE_PRESS_ANCHOR = (10, 7)
 
-# one throttle window is 6 ticks and the spec measures 60 ticks, so ten windows
+# one item throttle window is 6 ticks and the spec measures 60 ticks, so ten windows
 WINDOW = 6
 WINDOWS = 10
-# 9..11 emissions for one key in 60 ticks (one per window, 60 / 6 = 10)
+# 9..11 emissions for one item key in 60 ticks (one per window, 60 / 6 = 10)
 SINGLE = (9, 11)
-# two keys on two factories: 2 x 10 = 20 emissions in 60 ticks
+# two item keys on two factories: 2 x 10 = 20 emissions in 60 ticks
 DOUBLE = (18, 22)
+# the liquid window is 30 ticks, so 60 ticks carries two emissions and at most
+# three around the edges; the first move of a key is always shown
+LIQUID = (2, 3)
 
 
 def place_frame(fx, origin, size):
@@ -233,13 +238,15 @@ def test_fx_unformed(fx):
 
 
 def test_fx_liquid(fx):
-    """The liquid path feeds and collects through the same throttle and counts as items.
+    """The liquid path feeds and collects through the same throttle at its own rate.
 
     The core holds 500 water and the electrolyzer consumes 10/60 of it per tick,
     so the feed direction has a successful move in every window once the
     factory is full. The electrolyzer also produces ozone and hydrogen, so the
-    collect direction has one as well; ten windows of six ticks produce ten
-    emissions on each side.
+    collect direction has one as well. The liquid window is 30 ticks, so 60
+    ticks carry about two emissions on each side, five times fewer than the item
+    path: the counters still prove the move happened, they just no longer count
+    every tick of a liquid factory.
     """
     fx.reset(48, 48)
     place_single_factory(fx, ELECTROLYZER, ELECTROLYZER_ANCHOR, power=True)
@@ -251,8 +258,8 @@ def test_fx_liquid(fx):
 
     state = core_fields(fx)
     print(f"OBS fx_liquid feed={state['feedFxEmissions']} collect={state['collectFxEmissions']}")
-    check_true("fx_liquid.feed", SINGLE[0] <= state["feedFxEmissions"] <= SINGLE[1])
-    check_true("fx_liquid.collect", SINGLE[0] <= state["collectFxEmissions"] <= SINGLE[1])
+    check_true("fx_liquid.feed", LIQUID[0] <= state["feedFxEmissions"] <= LIQUID[1])
+    check_true("fx_liquid.collect", LIQUID[0] <= state["collectFxEmissions"] <= LIQUID[1])
 
     #the liquid still moved: the factory holds water and the core holds the
     #produced liquids, so the counts did not replace the routing

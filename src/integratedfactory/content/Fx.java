@@ -15,7 +15,7 @@ import static arc.graphics.g2d.Lines.stroke;
  *
  * <p>Both are created once and never saved or synced: an {@link Effect} only
  * exists while it renders. They are controlled by the game's {@code effects}
- * setting through {@link Effect#shouldCreate()}; the core's own glow checks
+ * setting through {@link Effect#shouldCreate()}; the core's dome checks
  * {@code renderer.enableEffects} itself because it is drawn from
  * {@code draw()}, not created as an effect.
  *
@@ -25,18 +25,53 @@ import static arc.graphics.g2d.Lines.stroke;
  * effects are on or off.
  */
 public class Fx{
+    /** Alpha of the collect ray's outer halo. */
+    public static final float rayOuterAlpha = 0.28f;
+    /** Stroke width of the collect ray's outer halo, in pixels at 1x zoom. */
+    public static final float rayOuterStroke = 5f;
+    /** Alpha of the collect ray's inner core. */
+    public static final float rayInnerAlpha = 0.9f;
+    /** Stroke width of the collect ray's inner core, in pixels at 1x zoom. */
+    public static final float rayInnerStroke = 1.6f;
+
     /**
-     * The logistics link: a pale line from the source building to the target,
-     * fading out over its lifetime. It sits below the block layer so it cannot
-     * hide a sprite, the core's state bar or a port's filter icon.
+     * The collect ray: a two-layer line from an interior factory back into the
+     * core, fading out over its short life. It sits on {@link Layer#blockOver},
+     * above the block sprites and props, so the move is readable across the
+     * shell and the interior factories; the colour is the collected item's or
+     * liquid's and is faded by {@code e.fout()}.
+     *
+     * <p>Only the collect direction uses a line. The feed direction stays the
+     * vanilla {@code Fx.itemTransfer} particle stream, so the two directions
+     * read differently: material arriving into a factory is a moving mote,
+     * production flowing back into the core is a beam.
      */
-    public static final Effect logisticsLink = new Effect(20f, 240f, e -> {
+    public static final Effect collectRay = new Effect(16f, 240f, e -> {
         if(!(e.data instanceof Position to)) return;
 
-        color(e.color, e.fout() * 0.55f);
-        stroke(1.4f);
+        //a wide faint halo first, then the bright core on top of it; drawing
+        //the core last keeps it crisp regardless of the stroke of the halo
+        color(e.color, e.fout() * rayOuterAlpha);
+        stroke(rayOuterStroke);
         line(e.x, e.y, to.getX(), to.getY());
-    }).layer(Layer.blockUnder);
+
+        color(e.color, e.fout() * rayInnerAlpha);
+        stroke(rayInnerStroke);
+        line(e.x, e.y, to.getX(), to.getY());
+    }).layer(Layer.blockOver);
+
+    /**
+     * Compatibility alias for {@link #collectRay}, not a second effect: the
+     * frozen client probe still compiles against {@code Fx.logisticsLink}
+     * ({@code VisualProbe.java:726,772}) and this task's scope excludes that
+     * file. Both names point at the same instance, so nothing is drawn twice.
+     * Delete the alias together with the next probe change.
+     *
+     * @deprecated the link line was replaced by the collect ray; use
+     * {@link #collectRay}
+     */
+    @Deprecated
+    public static final Effect logisticsLink = collectRay;
 
     /**
      * One ambient mote of a formed core: it drifts up from a random offset and

@@ -213,6 +213,20 @@ def criteria():
                 "visual_transfer_fx.probe.transfer-fx-present",
                 "visual_transfer_fx.probe.core-glow-present",
                 "visual_transfer_fx.probe.transfer-fx-counter",
+                # task #28: the dome rectangles are aligned with the structure
+                "visual_transfer_fx.probe.dome-align-outer",
+                "visual_transfer_fx.probe.dome-align-inner",
+                # task #28: the frame and the graticule are within one pixel of
+                # the shell sprites' visible edges in the screenshot
+                "visual_transfer_fx.dome.outer-left",
+                "visual_transfer_fx.dome.outer-right",
+                "visual_transfer_fx.dome.outer-top",
+                "visual_transfer_fx.dome.outer-bottom",
+                "visual_transfer_fx.dome.inner-left",
+                "visual_transfer_fx.dome.inner-right",
+                "visual_transfer_fx.dome.inner-top",
+                "visual_transfer_fx.dome.inner-bottom",
+                "visual_transfer_fx.dome.grid",
                 "visual_transfer_fx.corridor",
                 "visual_transfer_fx.core-ring",
             ),

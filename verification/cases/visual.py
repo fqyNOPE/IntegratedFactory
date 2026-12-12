@@ -50,6 +50,17 @@ both differ, and the corridor differences must cover at least half of its
 length. The probe logs the two building centres as ``[probe] GEOMETRY`` for
 that comparison.
 
+Task #28 adds the dome check. The probe reads the dome's eight edges from
+``StructureDome`` itself, compares them with the structure's box and logs the
+structure bounds as ``[probe] DOME``; ``verification/lib/client_visual.py`` then
+measures the rendered frame against the shell sprites in
+``visual-transfer-fx-on.png`` (a pixel that changes when the effects setting is
+switched off is dome content) and requires every frame edge and every graticule
+line to be within one pixel of the shell band's visible edge or of a tile
+boundary anchored on it. The probe's own numbers share the renderer's
+convention and cannot catch a wrong convention; the pixel measurement can, and
+it is where the half-a-tile offset of the first rectangle dome was found.
+
     python verification/run.py visual
 
 must exit 0 and print ``PASS visual_dual_core``, ``PASS visual_status``,
@@ -122,6 +133,10 @@ PROBE_CHECKS = (
     "transfer-fx-counter",
     "transfer-fx-off-clean",
     "transfer-fx-off-counter",
+    # task #28: the dome's outer and inner rectangles must sit exactly on the
+    # structure's shell band and interior boundary
+    "dome-align-outer",
+    "dome-align-inner",
 )
 
 _result = None
@@ -245,6 +260,8 @@ def test_visual_transfer_fx(fx):
         "transfer-fx-counter",
         "transfer-fx-off-clean",
         "transfer-fx-off-counter",
+        "dome-align-outer",
+        "dome-align-inner",
     ):
         checks.check_true(f"visual_transfer_fx.probe.{label}", result.passed(label))
 
@@ -278,3 +295,26 @@ def test_visual_transfer_fx(fx):
     checks.check_true("visual_transfer_fx.corridor", corridor.differences >= client_visual.CORRIDOR_MIN_DIFF)
     checks.check_true("visual_transfer_fx.coverage", corridor.coverage >= client_visual.CORRIDOR_MIN_COVERAGE)
     checks.check_true("visual_transfer_fx.core-ring", ring.differences >= client_visual.RING_MIN_DIFF)
+
+    # task #28: the dome frame and graticule are measured against the shell
+    # sprites of the same screenshot, not against the probe's own numbers
+    dome = result.pixel_diffs.get("dome")
+    if dome is None:
+        raise checks.CheckFailed("visual_transfer_fx.dome: the runner did not measure the dome")
+    for label, (expected, measured) in dome["edges"].items():
+        offset = measured - expected
+        print(f"DOME {label} line={measured:.1f}px shell-edge={expected:.1f}px offset={offset:+.1f}px")
+        checks.check_true(
+            f"visual_transfer_fx.dome.{label.replace(' ', '-')}",
+            abs(offset) <= client_visual.DOME_PIXEL_TOLERANCE,
+        )
+    grid = dome["grid"]
+    for label, expected, measured in grid:
+        print(f"DOME {label} line={measured:.1f}px tile-boundary={expected:.1f}px offset={measured - expected:+.1f}px")
+    checks.check_true(
+        "visual_transfer_fx.dome.grid",
+        bool(grid) and all(
+            abs(measured - expected) <= client_visual.DOME_GRID_TOLERANCE for _, expected, measured in grid
+        ),
+    )
+    print(f"DOME shell-band {dome['shell']} structure-rect {dome['rect']}")

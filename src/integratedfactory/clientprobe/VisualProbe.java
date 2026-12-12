@@ -45,7 +45,7 @@ import java.lang.reflect.Field;
  * system property is set, so a normal game and the headless harness never run
  * this class. The scenario is {@code visual}.
  *
- * <p>Scene: three 14x14 integrated factories side by side on a 48x40 map, plus
+ * <p>Scene: three 14x14 integrated factories side by side on a 64x40 map, plus
  * a fourth 14x14 factory below the left one that holds a second core. The left
  * one is formed and has a vanilla {@code power-source} against the core, the
  * middle one is formed but has no power source, the right one has a missing
@@ -75,6 +75,15 @@ import java.lang.reflect.Field;
  * alive and that the counters stopped, and takes the effects-off screenshot.
  * It logs the two building centres as {@code [probe] GEOMETRY}, because the
  * runner compares the two frames pixel by pixel and has to place its regions.
+ *
+ * <p>A seventh structure is the dome scene of task #28: the largest structure
+ * the spec allows, 16x16 with a two-tile shell band, a core inside the band, a
+ * vanilla {@code multi-press} in its 12x12 interior and a {@code power-source}
+ * against the core so the dome is drawn powered (the state of the
+ * player-reported screenshot). The probe logs that structure's bounds as
+ * {@code [probe] DOME}; {@code verification/lib/client_visual.py} measures the
+ * rendered frame and graticule of that structure in the same two screenshots
+ * against its own shell sprites.
  */
 public final class VisualProbe{
     public static final String SCENARIO = "visual";
@@ -82,7 +91,7 @@ public final class VisualProbe{
     private static final String SCENARIO_PROPERTY = "mod.probe.scenario";
     private static final String SCREENSHOT_PROPERTY = "mod.probe.screenshot";
 
-    private static final int MAP_WIDTH = 48, MAP_HEIGHT = 40;
+    private static final int MAP_WIDTH = 72, MAP_HEIGHT = 40;
     /** Outer size of each structure; the spec allows 8..16 tiles. */
     private static final int STRUCTURE_SIZE = 14;
     /** Lower-left tile of each structure, left to right. */
@@ -99,6 +108,17 @@ public final class VisualProbe{
     private static final int DETACHED_CORE_X = 2, DETACHED_CORE_Y = MAP_HEIGHT - 22;
     /** Lower-left tile of the structure that carries the power-node scene. */
     private static final int NODE_STRUCTURE_X = 24, NODE_STRUCTURE_Y = 26, NODE_STRUCTURE_SIZE = 8;
+    /**
+     * The dome scene: the largest structure the spec allows (16x16, two-tile
+     * shell band, core inside the band, one vanilla factory in the interior,
+     * powered so the dome is drawn in its normal state). This is the shape of
+     * the player-reported screenshot, and the pixel assertion in
+     * {@code verification/lib/client_visual.py} measures this structure's
+     * rendered dome against its own shell sprites.
+     */
+    private static final int DOME_X = 48, DOME_Y = 18, DOME_SIZE = 16;
+    /** A vanilla factory in the dome scene's 12x12 interior, and its power source. */
+    private static final int DOME_FACTORY_X = 7, DOME_FACTORY_Y = 7;
     /**
      * The node is placed three tiles diagonally away from the core, outside the
      * structure's two-tile shell band, so a laser has to cross empty ground to
@@ -134,16 +154,21 @@ public final class VisualProbe{
     private static final int TICK_FIRST_SCREENSHOT = 140;
     private static final int TICK_CONFIGURE = 160;
     private static final int TICK_SECOND_SCREENSHOT = 220;
-    // the transfer scene after the filter screenshots: seed both directions,
-    // let the 6-tick throttle emit a few effects, shoot the on frame, switch
-    // the game's effects setting off, wait out every lifetime (the longest is
-    // the 90-tick ambient mote) and shoot the off frame
-    private static final int TICK_FX_SEED = 230;
+    // the transfer scene after the filter screenshots: seed both directions just
+    // before the check, while both are still moving, let the 6-tick throttle
+    // emit a few effects, shoot the on frame, switch the game's effects setting
+    // off, wait out every lifetime (the longest is the 90-tick ambient mote) and
+    // shoot the off frame. The seed is close to the check on purpose: the idle
+    // smelter's copper slot fills after about ten feeds, so a longer gap leaves
+    // the feed direction idle and only the collect direction live.
+    private static final int TICK_FX_SEED = 270;
     private static final int TICK_FX_ON = 290;
     private static final int TICK_FX_OFF = 300;
     private static final int TICK_FX_OFF_CLEAN = 420;
     private static final int TICK_FINISH = 440;
     private static final int TICK_TIMEOUT = 1800;
+    /** Accepted difference between a dome edge and the structure's own geometry, in pixels. */
+    private static final float GEOMETRY_TOLERANCE = 0.01f;
 
     private static boolean installed, running, finished;
     private static String scenario;
@@ -295,6 +320,20 @@ public final class VisualProbe{
         }
         place(tiles, FX_X, FX_Y, core);
         place(tiles, FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, smelter);
+
+        //the dome scene: the largest allowed structure (16x16), powered so its
+        //dome is drawn in the normal state the player reported, with one vanilla
+        //factory in the interior so the top face has something under it
+        for(int dx = 0; dx < DOME_SIZE; dx++){
+            for(int dy = 0; dy < DOME_SIZE; dy++){
+                if(dx < 2 || dy < 2 || dx >= DOME_SIZE - 2 || dy >= DOME_SIZE - 2){
+                    place(tiles, DOME_X + dx, DOME_Y + dy, shell);
+                }
+            }
+        }
+        place(tiles, DOME_X, DOME_Y, core);
+        place(tiles, DOME_X + DOME_FACTORY_X, DOME_Y + DOME_FACTORY_Y, factory);
+        place(tiles, DOME_X - 1, DOME_Y, source);
     }
 
     private static void place(Tiles tiles, int x, int y, Block block){
@@ -342,6 +381,7 @@ public final class VisualProbe{
         }else if(tick == TICK_FX_SEED){
             seedTransferScene();
         }else if(tick == TICK_FX_ON){
+            checkDomeAlignment();
             checkTransferFx();
             screenshot("visual-transfer-fx-on");
         }else if(tick == TICK_FX_OFF){
@@ -714,19 +754,18 @@ public final class VisualProbe{
     }
 
     /**
-     * The transfer effects themselves: both the vanilla {@code itemTransfer} and
-     * the custom link have to be alive in the world at the moment of the on
-     * screenshot, and the three counters have to be non-zero in the same client
-     * process. The glow marker asserts the draw condition of the glow; its own
-     * pixels are proven by the runner's ring-band comparison.
+     * The transfer effects themselves: task #28 splits the two directions, so
+     * the feed is proven by live vanilla {@code itemTransfer} particles and the
+     * collect by live {@code collectRay} beams, both in the same client process.
+     * The three counters have to be non-zero too.
      */
     private static void checkTransferFx(){
         FactoryCore.FactoryCoreBuild core = fxCore();
         int transfers = countEffects(mindustry.content.Fx.itemTransfer);
-        int links = countEffects(integratedfactory.content.Fx.logisticsLink);
+        int rays = countEffects(integratedfactory.content.Fx.collectRay);
 
-        require(Vars.renderer.enableEffects && transfers > 0 && links > 0, "transfer-fx-present",
-            "effects=" + Vars.renderer.enableEffects + " itemTransfer=" + transfers + " link=" + links);
+        require(Vars.renderer.enableEffects && transfers > 0 && rays > 0, "transfer-fx-present",
+            "effects=" + Vars.renderer.enableEffects + " itemTransfer=" + transfers + " ray=" + rays);
 
         //the status colours are the block's own state palette; the glow reuses them
         require(core.formed && Vars.renderer.enableEffects && core.stateColor() != null, "core-glow-present",
@@ -738,6 +777,83 @@ public final class VisualProbe{
 
         //the runner turns these world-pixel centres into the two regions it compares
         logGeometry(core, fxFactory());
+    }
+
+    /**
+     * The dome's two rectangles have to sit exactly on the structure: the outer
+     * one on the shell band's outer edge, the inner one on the interior's
+     * boundary (the frame is {@link FactoryStructure#thickness} tiles thick).
+     *
+     * <p>The expected numbers are the <em>visible</em> tile edges, not the tile
+     * coordinate: Mindustry draws a tile's sprite centred on
+     * {@code (tile.x * tilesize, tile.y * tilesize)} — {@code Block.offset} is
+     * zero for odd sizes, {@code Tile.drawx()} adds it to {@code x * tilesize},
+     * and {@code Tile.getBounds()} spans {@code x * tilesize - tilesize / 2}.
+     * The shell band's outer visible edge is therefore
+     * {@code (boundsX - 0.5f) * tilesize}. Both sets of numbers are read from
+     * {@link StructureDome}'s own geometry methods, so the probe and the
+     * renderer cannot drift apart, and the same bounds are logged as
+     * {@code [probe] DOME} so the runner can compare them with the rendered
+     * pixels (the pixel assertion lives in
+     * {@code verification/lib/client_visual.py}).
+     */
+    private static void checkDomeAlignment(){
+        FactoryCore.FactoryCoreBuild core = domeCore();
+        require(core.formed, "dome-align-formed", "formed=" + core.formed);
+
+        float ts = Vars.tilesize;
+        int x = core.boundsX, y = core.boundsY, w = core.boundsWidth, h = core.boundsHeight;
+        int thickness = FactoryStructure.thickness;
+
+        //the runner measures the rendered frame against the shell sprites of
+        //this scene; it needs the bounds in tiles and the world-pixel rectangle
+        //the renderer actually used
+        Log.info("[probe] DOME tilesize=@ bounds=@,@,@,@ thickness=@ outer=@,@,@,@ inner=@,@,@,@",
+            ts, x, y, w, h, thickness,
+            StructureDome.outerLeft(core), StructureDome.outerBottom(core),
+            StructureDome.outerRight(core), StructureDome.outerTop(core),
+            StructureDome.innerLeft(core), StructureDome.innerBottom(core),
+            StructureDome.innerRight(core), StructureDome.innerTop(core));
+
+        requireGeometry("dome-align-outer",
+            new float[]{StructureDome.outerLeft(core), StructureDome.outerBottom(core),
+                StructureDome.outerRight(core), StructureDome.outerTop(core)},
+            new float[]{(x - 0.5f) * ts, (y - 0.5f) * ts,
+                (x + w - 0.5f) * ts, (y + h - 0.5f) * ts});
+
+        requireGeometry("dome-align-inner",
+            new float[]{StructureDome.innerLeft(core), StructureDome.innerBottom(core),
+                StructureDome.innerRight(core), StructureDome.innerTop(core)},
+            new float[]{(x - 0.5f + thickness) * ts, (y - 0.5f + thickness) * ts,
+                (x + w - 0.5f - thickness) * ts, (y + h - 0.5f - thickness) * ts});
+    }
+
+    /**
+     * Compares the four edges of one dome rectangle with the structure's own
+     * geometry. A pass prints both sides; a failure names every edge that is
+     * off by more than the tolerance instead of only the first one.
+     */
+    private static void requireGeometry(String label, float[] actual, float[] expected){
+        String[] edges = {"left", "bottom", "right", "top"};
+        StringBuilder mismatch = new StringBuilder();
+        boolean fits = true;
+
+        for(int i = 0; i < edges.length; i++){
+            if(Math.abs(actual[i] - expected[i]) > GEOMETRY_TOLERANCE){
+                fits = false;
+                mismatch.append(edges[i]).append(" actual=").append(actual[i])
+                    .append(" expected=").append(expected[i]).append("; ");
+            }
+        }
+
+        if(!fits) throw new AssertionError(label + " " + mismatch);
+
+        Log.info("[probe] CHECK @ PASS actual=@ expected=@", label, edgeList(actual), edgeList(expected));
+    }
+
+    /** Formats the four edges of a rectangle for a probe log line. */
+    private static String edgeList(float[] values){
+        return "left=" + values[0] + " bottom=" + values[1] + " right=" + values[2] + " top=" + values[3];
     }
 
     /** Logs the world-pixel centres the runner's pixel regions are built from. */
@@ -762,14 +878,14 @@ public final class VisualProbe{
 
     /**
      * After the effects setting is off and every lifetime has run out, no
-     * transfer, link or ambient effect may be alive and the counters may not
+     * transfer, ray or ambient effect may be alive and the counters may not
      * have moved. Together with the runner's pixel comparison this is the
      * "switch effects off and everything new disappears" assertion.
      */
     private static void checkEffectsOff(){
         FactoryCore.FactoryCoreBuild core = fxCore();
         int alive = countEffects(mindustry.content.Fx.itemTransfer)
-            + countEffects(integratedfactory.content.Fx.logisticsLink)
+            + countEffects(integratedfactory.content.Fx.collectRay)
             + countEffects(integratedfactory.content.Fx.coreAmbient);
 
         require(!Vars.renderer.enableEffects && alive == 0, "transfer-fx-off-clean",
@@ -797,6 +913,11 @@ public final class VisualProbe{
     /** The idle smelter inside the transfer scene. */
     private static Building fxFactory(){
         return buildAt(FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, Building.class, "smelter-transfer");
+    }
+
+    /** The core of the 16x16 dome scene. */
+    private static FactoryCore.FactoryCoreBuild domeCore(){
+        return buildAt(DOME_X, DOME_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dome");
     }
 
     // -- helpers ----------------------------------------------------------

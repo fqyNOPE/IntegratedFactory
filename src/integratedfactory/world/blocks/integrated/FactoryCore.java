@@ -3,10 +3,8 @@ package integratedfactory.world.blocks.integrated;
 import arc.graphics.Color;
 import arc.graphics.g2d.Draw;
 import arc.graphics.g2d.Fill;
-import arc.math.Mathf;
 import arc.scene.ui.layout.Table;
 import arc.struct.*;
-import arc.util.Time;
 import mindustry.gen.Building;
 import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
@@ -23,8 +21,9 @@ import static mindustry.Vars.*;
  * graph and logistics; the scans themselves live in {@link FactoryStructure}
  * and {@link FactoryPower}, the item rules in {@link FactoryItemRouter} and the
  * liquid rules in {@link FactoryLiquidRouter}. Its client-only visuals — the
- * transfer effects, the link lines, the state glow and the ambient motes — live
- * in {@link TransferFx} and {@code integratedfactory.content.Fx}.
+ * transfer effects, the link lines, the structure dome and the ambient motes —
+ * live in {@link TransferFx}, {@link StructureDome} and
+ * {@code integratedfactory.content.Fx}.
  */
 public class FactoryCore extends Block{
     /** Timer slot for the core's item transfer, one move per {@link FactoryItemRouter#ticksPerItem}. */
@@ -102,11 +101,20 @@ public class FactoryCore extends Block{
          */
         public int feedFxEmissions, collectFxEmissions, ambientFxEmissions;
         /**
-         * Throttle state of the two transfer directions. It lives in the core so
-         * that a rescan can drop it together with the structure state; nothing
-         * here is persisted.
+         * Throttle state of the two transfer directions and the two content
+         * kinds. It lives in the core so that a rescan can drop it together
+         * with the structure state; nothing here is persisted.
+         *
+         * <p>Items and liquids keep separate logs on purpose: a mixed factory
+         * (a press that eats items and water, or a smelter that turns items
+         * into a liquid output) moves an item every 6 ticks and a liquid every
+         * 30. Sharing one key per direction would let the item move keep
+         * refreshing {@code last}, so the liquid window would never elapse and
+         * the liquid effect would be suppressed instead of merely rarer.
          */
         public TransferFx.Log feedFxLog = new TransferFx.Log(), collectFxLog = new TransferFx.Log();
+        /** Throttle state of the liquid feed and collect directions; see {@link #feedFxLog}. */
+        public TransferFx.Log feedLiquidFxLog = new TransferFx.Log(), collectLiquidFxLog = new TransferFx.Log();
         /**
          * Ticks this building has updated, counted here instead of using
          * {@code Time.time}. {@code Time.time} is scaled by {@code Time.delta},
@@ -258,9 +266,12 @@ public class FactoryCore extends Block{
             powerMerged = result.formed;
             powerInside = inside;
             //the throttle keys name buildings of the previous scan, so the new
-            //structure starts with a clean window; the counters keep counting
+            //structure starts with a clean window; the counters keep counting.
+            //All four logs are dropped together, items and liquids alike
             feedFxLog.clear();
             collectFxLog.clear();
+            feedLiquidFxLog.clear();
+            collectLiquidFxLog.clear();
 
             if(changed || cleared){
                 FactoryPower.reflow(this);
@@ -308,25 +319,14 @@ public class FactoryCore extends Block{
         public void draw(){
             super.draw();
 
-            //the state glow is a client-only tint of the core in the very colour
-            //the state bar uses. It cannot rely on Effect.shouldCreate, so it
-            //checks the effects setting itself; headless has no renderer at all
-            float previousZ = Draw.z();
-            if(!headless && renderer != null && renderer.enableEffects){
-                //the breathing amplitude keeps the alpha inside the spec's
-                //0.10..0.22 window (0.10 + 0..0.12)
-                float breathe = Mathf.absin(Time.time, 8f, 0.12f);
-
-                //above the block layer so the tint is visible over the sprite,
-                //but below blockOver and the state bar, which are drawn later
-                Draw.z(Layer.blockAdditive);
-                Draw.color(stateColor(), 0.10f + breathe);
-                Fill.circle(x, y, size * tilesize / 2f + 2f);
-                Draw.reset();
-            }
+            //the dome is drawn before the bar so the bar stays on top of it; the
+            //client-only and effects checks live in StructureDome, because the
+            //dome is drawn here instead of being created as an Effect
+            StructureDome.draw(this);
 
             //the block sprite is opaque, so the state is a bar over its bottom edge;
             //the dark backing keeps the colour readable on every sprite
+            float previousZ = Draw.z();
             float barWidth = size * tilesize - 4f;
             float barY = y - size * tilesize / 2f + 4f;
             Draw.z(Layer.power + 1);
