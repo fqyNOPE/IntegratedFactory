@@ -75,18 +75,14 @@ FX_OFF_SHOT = "visual-transfer-fx-off"
 # the map screenshot is `world size * tilesize`; the vertical axis is flipped
 # (Renderer.takeMapScreenshot reads the frame buffer flipped, Renderer.java:611).
 CORRIDOR_HALF_WIDTH = 6
-RING_INNER = 5
-RING_OUTER = 14
 # a pixel counts as different above the summed RGB delta, which ignores the
-# encoder's one-step noise but keeps a 0.10-alpha glow visible
+# encoder's one-step noise but keeps a low-alpha dome or beam visible
 PIXEL_THRESHOLD = 12
-# The issue's initial thresholds were 100 px for both regions. Measured on this
-# machine over three runs: the corridor differed in 339, 408 and 385 px, so its
-# floor is raised to 200 px; the ring band differed in 143, 158 and 156 px, so it
-# keeps 100 px. The coverage floor is the issue's 50%; the measured value was
-# 0.99, 1.00 and 1.00.
+# The corridor threshold was measured on this machine; the coverage floor is the
+# spec's 50%. The old ring-band assertion was removed when the core glow was
+# deleted: an unpowered dome no longer draws at all, so that band is no longer a
+# transfer-effect signal.
 CORRIDOR_MIN_DIFF = 200
-RING_MIN_DIFF = 100
 CORRIDOR_MIN_COVERAGE = 0.5
 
 # Task #28 dome. The frame has to sit on the shell sprites, not on the tile
@@ -326,19 +322,6 @@ def _corridor_coverage(core_px, factory_px, bbox):
     corners = ((bbox[0], bbox[1]), (bbox[2], bbox[1]), (bbox[0], bbox[3]), (bbox[2], bbox[3]))
     projections = [(x - core_px[0]) * ux + (y - core_px[1]) * uy for x, y in corners]
     return max(0.0, min(1.0, (max(projections) - min(projections)) / length))
-
-
-def _ring_rects(center):
-    """Disjoint strips of the band around the core, inner square excluded."""
-    cx, cy = int(round(center[0])), int(round(center[1]))
-    width = RING_OUTER * 2 + 1
-    band = RING_OUTER - RING_INNER
-    return (
-        (cx - RING_OUTER, cy - RING_OUTER, width, band),          # above the core
-        (cx - RING_OUTER, cy + RING_INNER + 1, width, band),      # below the core
-        (cx - RING_OUTER, cy - RING_INNER, band, RING_INNER * 2 + 1),  # left of the core
-        (cx + RING_INNER + 1, cy - RING_INNER, band, RING_INNER * 2 + 1),  # right of the core
-    )
 
 
 def _shell_ish(rgb):
@@ -737,20 +720,6 @@ def _compare_transfer_fx(shots, geometry):
         corridor_box,
     )
 
-    ring_differences = 0
-    ring_box = None
-    for rect in _ring_rects(core_px):
-        differences, box = png.region_difference(on_image, off_image, rect, PIXEL_THRESHOLD)
-        ring_differences += differences
-        if box is not None:
-            ring_box = box if ring_box is None else (
-                min(ring_box[0], box[0]),
-                min(ring_box[1], box[1]),
-                max(ring_box[2], box[2]),
-                max(ring_box[3], box[3]),
-            )
-    ring = RegionStats("core ring band", ring_differences, None, ring_box)
-
     if corridor.differences < CORRIDOR_MIN_DIFF:
         raise VisualError(
             f"{on.label} vs {off.label}: the core-to-factory corridor differs in "
@@ -763,13 +732,8 @@ def _compare_transfer_fx(shots, geometry):
             f"{corridor.coverage:.2f} of the core-to-factory line, below {CORRIDOR_MIN_COVERAGE} "
             f"({corridor})"
         )
-    if ring.differences < RING_MIN_DIFF:
-        raise VisualError(
-            f"{on.label} vs {off.label}: the band around the core differs in "
-            f"{ring.differences} px, below {RING_MIN_DIFF} (bbox={ring_box})"
-        )
 
-    return {"corridor": corridor, "ring": ring, "core": core_px, "factory": factory_px}
+    return {"corridor": corridor, "core": core_px, "factory": factory_px}
 
 
 class Shot:

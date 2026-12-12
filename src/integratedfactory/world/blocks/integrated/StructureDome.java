@@ -8,6 +8,7 @@ import arc.math.Mathf;
 import arc.struct.FloatSeq;
 import arc.util.Time;
 import mindustry.graphics.Layer;
+import mindustry.graphics.Pal;
 
 import static mindustry.Vars.*;
 
@@ -30,8 +31,11 @@ import static mindustry.Vars.*;
  * tile coordinates (see the geometry methods below), so the frame sits on the
  * sprites instead of floating near them.
  *
- * <p>A formed but unpowered core dims the whole dome instead of hiding it, so
- * the player still sees the frame while the grid has no producer.
+ * <p>The dome is yellow ({@link Pal#accent}) while the structure runs. Its whole
+ * alpha is scaled by the power graph's satisfaction: a structure that gets only
+ * half the power it asks for draws at half the opacity, and a structure with no
+ * power at all draws nothing. The core's own status bar keeps using
+ * {@link FactoryCore.FactoryCoreBuild#stateColor()} and is not affected.
  *
  * <p>The layer is {@code Layer.blockOver - 0.5} (34.5): above the block sprites
  * and props ({@code Layer.blockProp} = 32), below the transfer links
@@ -60,8 +64,8 @@ public final class StructureDome{
     private static final float cycleTicks = 240f;
     /** Energy lines, one per third of the cycle. */
     private static final int energyLines = 3;
-    /** Alpha multiplier of the dome while the core's power graph carries nothing. */
-    private static final float unpoweredAlpha = 0.45f;
+    /** Below this satisfaction the dome is not drawn at all. */
+    private static final float minPower = 0.001f;
 
     //one vertex buffer reused by every dome; nothing is allocated per frame
     private static final FloatSeq vertices = new FloatSeq();
@@ -69,9 +73,29 @@ public final class StructureDome{
     private StructureDome(){
     }
 
-    /** Whether the dome may be drawn: client only, effects on and structure formed. */
+    /** Whether the dome may be drawn: client only, effects on, structure formed and powered. */
     public static boolean visible(FactoryCore.FactoryCoreBuild core){
-        return !headless && renderer != null && renderer.enableEffects && core.formed;
+        return !headless && renderer != null && renderer.enableEffects && core.formed
+            && powerFraction(core) > minPower;
+    }
+
+    /**
+     * The fraction of the power the structure asked for that the graph actually
+     * supplied, in {@code 0..1}. The graph's satisfaction is the same value the
+     * vanilla consumers use for their status, so a half-powered structure draws
+     * a half-opacity dome and an unpowered one draws none.
+     */
+    public static float powerFraction(FactoryCore.FactoryCoreBuild core){
+        if(core.power == null || core.power.graph == null) return 0f;
+        return Mathf.clamp(core.power.graph.getSatisfaction());
+    }
+
+    /**
+     * Maps a satisfaction fraction to the dome's alpha multiplier. Kept separate
+     * so the probe can assert the mapping without a power graph of its own.
+     */
+    public static float intensity(float satisfaction){
+        return Mathf.clamp(satisfaction);
     }
 
     /**
@@ -98,9 +122,11 @@ public final class StructureDome{
         float innerBottom = innerBottom(core);
         float innerTop = innerTop(core);
 
-        //unpowered is dimmed, not hidden: the frame still shows while the grid is dead
-        float dim = core.powered() ? 1f : unpoweredAlpha;
-        Color color = core.stateColor();
+        //the dome is yellow at any nonzero power; only the alpha follows the
+        //satisfaction, so a starved structure fades instead of changing hue
+        float dim = intensity(powerFraction(core));
+        if(dim <= minPower) return;
+        Color color = Pal.accent;
         float previousZ = Draw.z();
 
         //above blocks and props, below the transfer links and the state bar

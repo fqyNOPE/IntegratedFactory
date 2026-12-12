@@ -216,6 +216,12 @@ def criteria():
                 # task #28: the dome rectangles are aligned with the structure
                 "visual_transfer_fx.probe.dome-align-outer",
                 "visual_transfer_fx.probe.dome-align-inner",
+                # the dome is yellow while powered, fades with power and is hidden at zero
+                "visual_transfer_fx.probe.dome-power-full",
+                "visual_transfer_fx.probe.dome-visible-powered",
+                "visual_transfer_fx.probe.dome-power-none",
+                "visual_transfer_fx.probe.dome-hidden-unpowered",
+                "visual_transfer_fx.probe.dome-power-scale",
                 # task #28: the frame and the graticule are within one pixel of
                 # the shell sprites' visible edges in the screenshot
                 "visual_transfer_fx.dome.outer-left",
@@ -228,7 +234,6 @@ def criteria():
                 "visual_transfer_fx.dome.inner-bottom",
                 "visual_transfer_fx.dome.grid",
                 "visual_transfer_fx.corridor",
-                "visual_transfer_fx.core-ring",
             ),
             screenshots=(STATUS_SHOT, FILTER_SHOT, DUAL_FAILED, DUAL_RECOVERED, FX_ON_SHOT, FX_OFF_SHOT),
         ),

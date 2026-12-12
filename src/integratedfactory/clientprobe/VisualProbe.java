@@ -19,6 +19,7 @@ import mindustry.game.*;
 import mindustry.entities.Effect;
 import mindustry.gen.Building;
 import mindustry.gen.Groups;
+import mindustry.graphics.Pal;
 import mindustry.type.*;
 import mindustry.ui.Bar;
 import mindustry.ui.fragments.BlockConfigFragment;
@@ -382,6 +383,7 @@ public final class VisualProbe{
             seedTransferScene();
         }else if(tick == TICK_FX_ON){
             checkDomeAlignment();
+            checkDomePower();
             checkTransferFx();
             screenshot("visual-transfer-fx-on");
         }else if(tick == TICK_FX_OFF){
@@ -826,6 +828,31 @@ public final class VisualProbe{
                 StructureDome.innerRight(core), StructureDome.innerTop(core)},
             new float[]{(x - 0.5f + thickness) * ts, (y - 0.5f + thickness) * ts,
                 (x + w - 0.5f - thickness) * ts, (y + h - 0.5f - thickness) * ts});
+    }
+
+    /**
+     * The dome's power contract: a fully powered scene draws at full alpha, an
+     * unpowered formed scene draws nothing, and the alpha multiplier is the
+     * satisfaction itself. The pixel half of the contract (the yellow hue) is
+     * checked by the runner on the effects-on frame.
+     */
+    private static void checkDomePower(){
+        FactoryCore.FactoryCoreBuild powered = domeCore();
+        FactoryCore.FactoryCoreBuild unpowered = core(1);
+        float full = StructureDome.powerFraction(powered);
+        float none = StructureDome.powerFraction(unpowered);
+
+        require(full > 0.99f, "dome-power-full", "fraction=" + full);
+        require(StructureDome.visible(powered), "dome-visible-powered", "fraction=" + full);
+        require(none <= 0.001f, "dome-power-none", "fraction=" + none);
+        require(!StructureDome.visible(unpowered), "dome-hidden-unpowered", "fraction=" + none);
+        require(Math.abs(StructureDome.intensity(0f)) < 0.001f
+                && Math.abs(StructureDome.intensity(0.5f) - 0.5f) < 0.001f
+                && Math.abs(StructureDome.intensity(1f) - 1f) < 0.001f,
+            "dome-power-scale", "intensity(0/0.5/1)=" + StructureDome.intensity(0f) + "/"
+                + StructureDome.intensity(0.5f) + "/" + StructureDome.intensity(1f));
+
+        Log.info("[probe] DOME power full=@ none=@ colour=@", full, none, Pal.accent);
     }
 
     /**

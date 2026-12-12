@@ -137,6 +137,12 @@ PROBE_CHECKS = (
     # structure's shell band and interior boundary
     "dome-align-outer",
     "dome-align-inner",
+    # the dome is yellow while powered, fades with power, and disappears at zero
+    "dome-power-full",
+    "dome-visible-powered",
+    "dome-power-none",
+    "dome-hidden-unpowered",
+    "dome-power-scale",
 )
 
 _result = None
@@ -262,6 +268,11 @@ def test_visual_transfer_fx(fx):
         "transfer-fx-off-counter",
         "dome-align-outer",
         "dome-align-inner",
+        "dome-power-full",
+        "dome-visible-powered",
+        "dome-power-none",
+        "dome-hidden-unpowered",
+        "dome-power-scale",
     ):
         checks.check_true(f"visual_transfer_fx.probe.{label}", result.passed(label))
 
@@ -281,20 +292,14 @@ def test_visual_transfer_fx(fx):
         print(f"SCREENSHOT {shot.label} {shot.path} {shot.width}x{shot.height} {shot.size} bytes colours={shot.colors}")
 
     corridor = result.pixel_diffs["corridor"]
-    ring = result.pixel_diffs["ring"]
     print(
         f"PIXELS corridor differences={corridor.differences} coverage={corridor.coverage:.2f} "
         f"bbox={corridor.bbox} threshold={client_visual.CORRIDOR_MIN_DIFF}px/"
         f"{client_visual.CORRIDOR_MIN_COVERAGE:.0%}"
     )
-    print(
-        f"PIXELS core-ring differences={ring.differences} bbox={ring.bbox} "
-        f"threshold={client_visual.RING_MIN_DIFF}px"
-    )
 
     checks.check_true("visual_transfer_fx.corridor", corridor.differences >= client_visual.CORRIDOR_MIN_DIFF)
     checks.check_true("visual_transfer_fx.coverage", corridor.coverage >= client_visual.CORRIDOR_MIN_COVERAGE)
-    checks.check_true("visual_transfer_fx.core-ring", ring.differences >= client_visual.RING_MIN_DIFF)
 
     # task #28: the dome frame and graticule are measured against the shell
     # sprites of the same screenshot, not against the probe's own numbers
