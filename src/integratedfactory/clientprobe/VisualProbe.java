@@ -16,7 +16,9 @@ import mindustry.ctype.MappableContent;
 import mindustry.ctype.UnlockableContent;
 import mindustry.game.EventType.Trigger;
 import mindustry.game.*;
+import mindustry.entities.Effect;
 import mindustry.gen.Building;
+import mindustry.gen.Groups;
 import mindustry.type.*;
 import mindustry.ui.Bar;
 import mindustry.ui.fragments.BlockConfigFragment;
@@ -33,7 +35,7 @@ import java.lang.reflect.Field;
  * selection panel is an Arc scene table that only exists in the client process.
  * This class therefore builds one deterministic scene in the real desktop
  * client, writes the assertions as {@code [probe] CHECK <label> PASS ...} log
- * lines, takes two in-game screenshots through
+ * lines, takes the in-game screenshots through
  * {@link mindustry.core.Renderer#takeMapScreenshot()} and finishes with the
  * {@code state=COMPLETE} marker. The runner
  * ({@code verification/lib/client_visual.py}) only starts the process, waits
@@ -62,6 +64,17 @@ import java.lang.reflect.Field;
  * the shell band, through the player's own build path, and asserts that the
  * node and the core end up in one power graph. That is the only way to observe
  * the auto-link, because it runs inside {@code placed()}.
+ *
+ * <p>A sixth structure is the transfer scene of task #27: a formed core that
+ * feeds one idle {@code surge-smelter} and collects its output, so both
+ * transfer directions have live effects. The probe asserts that the vanilla
+ * {@code itemTransfer} and the custom link exist, that the glow's draw
+ * condition holds and that the three counters are non-zero, takes the
+ * effects-on screenshot, then switches the game's {@code effects} setting off,
+ * waits out every effect lifetime, asserts that nothing of this task is left
+ * alive and that the counters stopped, and takes the effects-off screenshot.
+ * It logs the two building centres as {@code [probe] GEOMETRY}, because the
+ * runner compares the two frames pixel by pixel and has to place its regions.
  */
 public final class VisualProbe{
     public static final String SCENARIO = "visual";
@@ -94,6 +107,17 @@ public final class VisualProbe{
      */
     private static final int NODE_X = 27, NODE_Y = 23;
 
+    /**
+     * The transfer scene: a tenth 10x10 structure whose core feeds one interior
+     * {@code surge-smelter} and collects its output. The smelter has no power
+     * source, so it neither crafts nor animates: everything that changes between
+     * the effects-on and effects-off screenshots is a transfer effect, a link,
+     * the core glow or an ambient mote.
+     */
+    private static final int FX_X = 34, FX_Y = 22, FX_SIZE = 10;
+    /** Anchor offsets of the 3x3 smelter inside the FX structure's 6x6 interior. */
+    private static final int FX_FACTORY_OFFSET_X = 5, FX_FACTORY_OFFSET_Y = 4;
+
     // The scene is static, so the ticks are only chosen to leave the client
     // enough frames for the core scan, the power graph update and the
     // asynchronous screenshot write between two screenshots.
@@ -110,12 +134,22 @@ public final class VisualProbe{
     private static final int TICK_FIRST_SCREENSHOT = 140;
     private static final int TICK_CONFIGURE = 160;
     private static final int TICK_SECOND_SCREENSHOT = 220;
-    private static final int TICK_FINISH = 240;
+    // the transfer scene after the filter screenshots: seed both directions,
+    // let the 6-tick throttle emit a few effects, shoot the on frame, switch
+    // the game's effects setting off, wait out every lifetime (the longest is
+    // the 90-tick ambient mote) and shoot the off frame
+    private static final int TICK_FX_SEED = 230;
+    private static final int TICK_FX_ON = 290;
+    private static final int TICK_FX_OFF = 300;
+    private static final int TICK_FX_OFF_CLEAN = 420;
+    private static final int TICK_FINISH = 440;
     private static final int TICK_TIMEOUT = 1800;
 
     private static boolean installed, running, finished;
     private static String scenario;
     private static int tick;
+    /** Counters at the moment the effects setting was switched off; they must not move afterwards. */
+    private static int fxOffFeed, fxOffCollect, fxOffAmbient;
 
     private VisualProbe(){
     }
@@ -187,7 +221,9 @@ public final class VisualProbe{
         Block liquidOutput = requireBlock("integrated-factory-liquid-output-port");
         Block factory = Vars.content.block("multi-press");
         Block source = Vars.content.block("power-source");
-        require(factory != null && source != null, "vanilla-blocks", factory == null ? "multi-press" : "power-source");
+        Block smelter = Vars.content.block("surge-smelter");
+        require(factory != null && source != null && smelter != null, "vanilla-blocks",
+            factory == null ? "multi-press" : source == null ? "power-source" : "surge-smelter");
 
         for(int y = 0; y < MAP_HEIGHT; y++){
             for(int x = 0; x < MAP_WIDTH; x++){
@@ -247,6 +283,18 @@ public final class VisualProbe{
             }
         }
         place(tiles, NODE_STRUCTURE_X, NODE_STRUCTURE_Y, core);
+
+        //the transfer scene: a formed structure with a core and one idle factory,
+        //so the core can hand items over and collect the output in the same run
+        for(int dx = 0; dx < FX_SIZE; dx++){
+            for(int dy = 0; dy < FX_SIZE; dy++){
+                if(dx < 2 || dy < 2 || dx >= FX_SIZE - 2 || dy >= FX_SIZE - 2){
+                    place(tiles, FX_X + dx, FX_Y + dy, shell);
+                }
+            }
+        }
+        place(tiles, FX_X, FX_Y, core);
+        place(tiles, FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, smelter);
     }
 
     private static void place(Tiles tiles, int x, int y, Block block){
@@ -291,6 +339,16 @@ public final class VisualProbe{
         }else if(tick == TICK_SECOND_SCREENSHOT){
             checkFiltersApplied();
             screenshot("visual-status-filtered");
+        }else if(tick == TICK_FX_SEED){
+            seedTransferScene();
+        }else if(tick == TICK_FX_ON){
+            checkTransferFx();
+            screenshot("visual-transfer-fx-on");
+        }else if(tick == TICK_FX_OFF){
+            disableEffects();
+        }else if(tick == TICK_FX_OFF_CLEAN){
+            checkEffectsOff();
+            screenshot("visual-transfer-fx-off");
         }else if(tick == TICK_FINISH){
             pass();
         }
@@ -629,6 +687,116 @@ public final class VisualProbe{
         require(itemOutput(0).filter == Items.copper, "filter-icons-configured", name(itemOutput(0).filter));
         require(liquidOutput(0).filter == Liquids.water, "filter-icons-configured-liquid",
             name(liquidOutput(0).filter));
+    }
+
+    // -- transfer effects -------------------------------------------------
+
+    /**
+     * Fills the transfer scene so both directions have a real move: the core
+     * hands copper to the idle smelter, and the smelter hands its alloy back.
+     * The effects setting is switched on here through the game's own setting,
+     * because {@code Renderer.update()} re-reads it every frame.
+     */
+    private static void seedTransferScene(){
+        FactoryCore.FactoryCoreBuild core = fxCore();
+        require(core.formed, "transfer-fx-formed", "formed=" + core.formed + " reason=" + core.failReason);
+
+        core.items.set(Items.copper, 200);
+        fxFactory().items.set(Items.surgeAlloy, 300);
+
+        Core.settings.put("effects", true);
+        Vars.renderer.enableEffects = true;
+
+        //Effect.create clips against the camera, so the scene has to be in view
+        if(Core.camera != null){
+            Core.camera.position.set(core.x, core.y);
+        }
+    }
+
+    /**
+     * The transfer effects themselves: both the vanilla {@code itemTransfer} and
+     * the custom link have to be alive in the world at the moment of the on
+     * screenshot, and the three counters have to be non-zero in the same client
+     * process. The glow marker asserts the draw condition of the glow; its own
+     * pixels are proven by the runner's ring-band comparison.
+     */
+    private static void checkTransferFx(){
+        FactoryCore.FactoryCoreBuild core = fxCore();
+        int transfers = countEffects(mindustry.content.Fx.itemTransfer);
+        int links = countEffects(integratedfactory.content.Fx.logisticsLink);
+
+        require(Vars.renderer.enableEffects && transfers > 0 && links > 0, "transfer-fx-present",
+            "effects=" + Vars.renderer.enableEffects + " itemTransfer=" + transfers + " link=" + links);
+
+        //the status colours are the block's own state palette; the glow reuses them
+        require(core.formed && Vars.renderer.enableEffects && core.stateColor() != null, "core-glow-present",
+            "formed=" + core.formed + " effects=" + Vars.renderer.enableEffects + " colour=" + core.stateColor());
+
+        require(core.feedFxEmissions > 0 && core.collectFxEmissions > 0 && core.ambientFxEmissions > 0,
+            "transfer-fx-counter", "feed=" + core.feedFxEmissions + " collect=" + core.collectFxEmissions
+                + " ambient=" + core.ambientFxEmissions);
+
+        //the runner turns these world-pixel centres into the two regions it compares
+        logGeometry(core, fxFactory());
+    }
+
+    /** Logs the world-pixel centres the runner's pixel regions are built from. */
+    private static void logGeometry(Building core, Building factory){
+        Log.info("[probe] GEOMETRY map=@x@ tilesize=@ core=@,@ factory=@,@",
+            Vars.world.width(), Vars.world.height(), Vars.tilesize,
+            Math.round(core.x), Math.round(core.y), Math.round(factory.x), Math.round(factory.y));
+    }
+
+    /** Switches the game's effects setting off and snapshots the counters. */
+    private static void disableEffects(){
+        //both the setting and the field: the setting is what stays off across
+        //frames, the field is what the draw code of this frame reads
+        Core.settings.put("effects", false);
+        Vars.renderer.enableEffects = false;
+
+        FactoryCore.FactoryCoreBuild core = fxCore();
+        fxOffFeed = core.feedFxEmissions;
+        fxOffCollect = core.collectFxEmissions;
+        fxOffAmbient = core.ambientFxEmissions;
+    }
+
+    /**
+     * After the effects setting is off and every lifetime has run out, no
+     * transfer, link or ambient effect may be alive and the counters may not
+     * have moved. Together with the runner's pixel comparison this is the
+     * "switch effects off and everything new disappears" assertion.
+     */
+    private static void checkEffectsOff(){
+        FactoryCore.FactoryCoreBuild core = fxCore();
+        int alive = countEffects(mindustry.content.Fx.itemTransfer)
+            + countEffects(integratedfactory.content.Fx.logisticsLink)
+            + countEffects(integratedfactory.content.Fx.coreAmbient);
+
+        require(!Vars.renderer.enableEffects && alive == 0, "transfer-fx-off-clean",
+            "effects=" + Vars.renderer.enableEffects + " alive=" + alive);
+        require(core.feedFxEmissions == fxOffFeed && core.collectFxEmissions == fxOffCollect
+                && core.ambientFxEmissions == fxOffAmbient, "transfer-fx-off-counter",
+            "feed=" + core.feedFxEmissions + "/" + fxOffFeed + " collect=" + core.collectFxEmissions + "/"
+                + fxOffCollect + " ambient=" + core.ambientFxEmissions + "/" + fxOffAmbient);
+    }
+
+    /** How many live effect states of one effect the client currently holds. */
+    private static int countEffects(Effect effect){
+        int[] count = {0};
+        Groups.effect.each(state -> {
+            if(state.effect == effect) count[0]++;
+        });
+        return count[0];
+    }
+
+    /** The core of the transfer scene. */
+    private static FactoryCore.FactoryCoreBuild fxCore(){
+        return buildAt(FX_X, FX_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-transfer");
+    }
+
+    /** The idle smelter inside the transfer scene. */
+    private static Building fxFactory(){
+        return buildAt(FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, Building.class, "smelter-transfer");
     }
 
     // -- helpers ----------------------------------------------------------

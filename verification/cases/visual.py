@@ -36,11 +36,26 @@ both cores unformed and cuts the press off the core's power graph. The probe
 asserts that stall, removes the second core and asserts the recovery, taking a
 screenshot of each state. That is the game screenshot AC-16 asks for.
 
+Task #27 adds a fifth structure to the same run: a formed core with one idle
+smelter, fed from the core and collected back into it, so both transfer
+directions have live effects. The probe asserts that the vanilla
+``itemTransfer`` and the custom link are alive, that the core's glow draw
+condition holds and that the three counters are non-zero, then takes the
+effects-on frame. It then switches the game's ``effects`` setting off, waits
+out every effect lifetime, asserts that no effect of this task is alive and
+that the counters stopped moving, and takes the effects-off frame.
+``verification/lib/client_visual.py`` compares the two frames pixel by pixel:
+the core-centre to factory-centre corridor and the band around the core must
+both differ, and the corridor differences must cover at least half of its
+length. The probe logs the two building centres as ``[probe] GEOMETRY`` for
+that comparison.
+
     python verification/run.py visual
 
-must exit 0 and print ``PASS visual_dual_core``, ``PASS visual_status`` and
-``PASS visual_filter_ui``. Before the probe and the draw code existed, the same
-command exited 1 because the mod JAR did not contain the probe class.
+must exit 0 and print ``PASS visual_dual_core``, ``PASS visual_status``,
+``PASS visual_filter_ui`` and ``PASS visual_transfer_fx``. Before the probe and
+the draw code existed, the same command exited 1 because the mod JAR did not
+contain the probe class.
 """
 
 from verification.lib import checks, client_visual
@@ -50,7 +65,10 @@ DUAL_FAILED_SHOT = "visual-dual-core-failed"
 DUAL_RECOVERED_SHOT = "visual-dual-core-recovered"
 STATUS_SHOT = "visual-status-empty-filter"
 FILTER_SHOT = "visual-status-filtered"
-SHOT_ORDER = [DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT, STATUS_SHOT, FILTER_SHOT]
+# task #27: the same transfer scene with the game's "effects" setting on and off
+FX_ON_SHOT = "visual-transfer-fx-on"
+FX_OFF_SHOT = "visual-transfer-fx-off"
+SHOT_ORDER = [DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT, STATUS_SHOT, FILTER_SHOT, FX_ON_SHOT, FX_OFF_SHOT]
 
 # probe-side CHECK labels this task requires
 PROBE_CHECKS = (
@@ -97,6 +115,13 @@ PROBE_CHECKS = (
     "node-autolink-back-link",
     "node-autolink-neutral",
     "node-autolink-settled",
+    # transfer effects, core glow and ambient motes of task #27
+    "transfer-fx-formed",
+    "transfer-fx-present",
+    "core-glow-present",
+    "transfer-fx-counter",
+    "transfer-fx-off-clean",
+    "transfer-fx-off-counter",
 )
 
 _result = None
@@ -200,3 +225,56 @@ def test_visual_dual_core(fx):
     checks.check("visual_dual_core", [DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT],
                  [shot.label for shot in result.screenshots
                   if shot.label in (DUAL_FAILED_SHOT, DUAL_RECOVERED_SHOT)])
+
+
+def test_visual_transfer_fx(fx):
+    """Task #27: transfer effects, core glow and ambient motes only with effects on.
+
+    The runner already compared the two frames; this case requires the probe's
+    own markers (the vanilla itemTransfer and the custom link are alive in the
+    world, the three counters are non-zero, and after the game's effects setting
+    is switched off no effect of this task is alive any more) and re-asserts the
+    measured region differences so both numbers reach the log and the report.
+    """
+    result = probe()
+
+    for label in (
+        "transfer-fx-formed",
+        "transfer-fx-present",
+        "core-glow-present",
+        "transfer-fx-counter",
+        "transfer-fx-off-clean",
+        "transfer-fx-off-counter",
+    ):
+        checks.check_true(f"visual_transfer_fx.probe.{label}", result.passed(label))
+
+    shots = {shot.label: shot for shot in result.screenshots}
+    for label in (FX_ON_SHOT, FX_OFF_SHOT):
+        shot = shots.get(label)
+        if shot is None:
+            raise checks.CheckFailed(
+                f"visual_transfer_fx.{label}: screenshot missing, actual labels {sorted(shots)}"
+            )
+        checks.check_true(f"visual_transfer_fx.{label}.bytes", shot.size > 0)
+        checks.check_true(f"visual_transfer_fx.{label}.dimensions", shot.width > 0 and shot.height > 0)
+        checks.check_true(
+            f"visual_transfer_fx.{label}.colours",
+            shot.colors >= client_visual.SCREENSHOT_MIN_COLORS,
+        )
+        print(f"SCREENSHOT {shot.label} {shot.path} {shot.width}x{shot.height} {shot.size} bytes colours={shot.colors}")
+
+    corridor = result.pixel_diffs["corridor"]
+    ring = result.pixel_diffs["ring"]
+    print(
+        f"PIXELS corridor differences={corridor.differences} coverage={corridor.coverage:.2f} "
+        f"bbox={corridor.bbox} threshold={client_visual.CORRIDOR_MIN_DIFF}px/"
+        f"{client_visual.CORRIDOR_MIN_COVERAGE:.0%}"
+    )
+    print(
+        f"PIXELS core-ring differences={ring.differences} bbox={ring.bbox} "
+        f"threshold={client_visual.RING_MIN_DIFF}px"
+    )
+
+    checks.check_true("visual_transfer_fx.corridor", corridor.differences >= client_visual.CORRIDOR_MIN_DIFF)
+    checks.check_true("visual_transfer_fx.coverage", corridor.coverage >= client_visual.CORRIDOR_MIN_COVERAGE)
+    checks.check_true("visual_transfer_fx.core-ring", ring.differences >= client_visual.RING_MIN_DIFF)

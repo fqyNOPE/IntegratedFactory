@@ -32,6 +32,9 @@ DUAL_FAILED = "visual-dual-core-failed"
 DUAL_RECOVERED = "visual-dual-core-recovered"
 STATUS_SHOT = "visual-status-empty-filter"
 FILTER_SHOT = "visual-status-filtered"
+# task #27: the same transfer scene with the game's effects setting on and off
+FX_ON_SHOT = "visual-transfer-fx-on"
+FX_OFF_SHOT = "visual-transfer-fx-off"
 
 PREFIX = "integrated-factory-"
 BLOCK_SHORTS = (
@@ -54,14 +57,18 @@ def criteria():
         Criterion(
             number="AC-1",
             kind="构建产物断言",
-            command="python verification/run.py jar",
-            tests=("jar.test_jar_entries",),
+            command="python verification/run.py jar fx",
+            tests=("jar.test_jar_entries", "fx.test_fx_jar_entries"),
             checks=(
                 "jar.exists",
                 *_block_checks("jar.sprite-{short}"),
                 "jar.bundle-bundle.properties",
                 "jar.bundle-bundle_zh_CN.properties",
                 "jar.mod-hjson",
+                # task #27: the new effect classes have to ship in the mod JAR
+                "fx_jar.TransferFx.class",
+                "fx_jar.Fx.class",
+                "fx_jar.probe",
             ),
             extra=("build/libs/IntegratedFactoryDesktop.jar",),
         ),
@@ -122,7 +129,7 @@ def criteria():
         Criterion(
             number="AC-5",
             kind="headless 断言",
-            command="python verification/run.py items",
+            command="python verification/run.py items fx",
             tests=(
                 "items.test_item_input",
                 "items.test_item_output",
@@ -130,6 +137,11 @@ def criteria():
                 "items.test_item_filter",
                 "items.test_all_four_ingredients",
                 "items.test_item_core_storage",
+                # task #27: the item transfer effects are throttled per key
+                "fx.test_fx_item_feed",
+                "fx.test_fx_item_collect",
+                "fx.test_fx_two_factories",
+                "fx.test_fx_unformed",
             ),
             checks=(
                 "item_input.capacity-item",
@@ -140,17 +152,24 @@ def criteria():
                 "item_filter.stays",
                 "item_core_storage.alloy",
                 "item_core_storage.graphite",
+                "fx_item_feed",
+                "fx_item_collect",
+                "fx_two_factories",
+                "fx_unformed.stalled",
+                "fx_unformed.recovered",
             ),
         ),
         Criterion(
             number="AC-6",
             kind="headless 断言",
-            command="python verification/run.py liquids",
+            command="python verification/run.py liquids fx",
             tests=(
                 "liquids.test_liquid_input",
                 "liquids.test_liquid_output_via_core",
                 "liquids.test_liquid_filter",
                 "liquids.test_liquid_core_storage",
+                # task #27: the liquid path reuses the same throttle and counters
+                "fx.test_fx_liquid",
             ),
             checks=(
                 "liquid_input.capacity",
@@ -159,6 +178,8 @@ def criteria():
                 "liquid_output_via_core.port-rate",
                 "liquid_core_storage.core",
                 "liquid_collect_dedup.core",
+                "fx_liquid.feed",
+                "fx_liquid.collect",
             ),
         ),
         Criterion(
@@ -181,13 +202,20 @@ def criteria():
                 "visual.test_visual_status",
                 "visual.test_visual_filter_ui",
                 "visual.test_visual_dual_core",
+                # task #27: the transfer effects and the core glow, with pixel proof
+                "visual.test_visual_transfer_fx",
             ),
             checks=(
                 "visual_status.probe.core-formed-powered",
                 "visual_status.probe.filter-panel-items",
                 "visual_filter_ui.items",
                 "visual_status.probe.dual-core-press-stalled",
+                "visual_transfer_fx.probe.transfer-fx-present",
+                "visual_transfer_fx.probe.core-glow-present",
+                "visual_transfer_fx.probe.transfer-fx-counter",
+                "visual_transfer_fx.corridor",
+                "visual_transfer_fx.core-ring",
             ),
-            screenshots=(STATUS_SHOT, FILTER_SHOT, DUAL_FAILED, DUAL_RECOVERED),
+            screenshots=(STATUS_SHOT, FILTER_SHOT, DUAL_FAILED, DUAL_RECOVERED, FX_ON_SHOT, FX_OFF_SHOT),
         ),
     ]

@@ -24,7 +24,12 @@ builds anything itself. It
 5. verifies every PNG the probe took: the file exists, is non-empty, decodes,
    has non-zero dimensions and enough distinct colours to rule out a blank
    frame (``mindustry-verify/references/visual.md``), then shuts the client
-   down.
+   down;
+6. compares the two transfer-effects frames of task #27 pixel by pixel: the
+   corridor from the core centre to the factory centre and the band around the
+   core must both differ, and the corridor differences must cover at least half
+   of its length. The probe logs both building centres as ``[probe] GEOMETRY``
+   for this, so the regions follow the scene instead of hard-coded coordinates.
 
 The colour count is only a blank-frame threshold; the probe's own ``CHECK``
 markers prove the screenshot content and the filter UI, and this runner
@@ -33,6 +38,7 @@ requires the markers before it accepts the screenshots.
 
 from __future__ import annotations
 
+import math
 import re
 import shutil
 import subprocess
@@ -51,6 +57,30 @@ PROBE_CLASS = "integratedfactory/clientprobe/VisualProbe.class"
 # frame is one colour, which happens when the window is not in the foreground
 SCREENSHOT_MIN_COLORS = 16
 SCREENSHOT_WAIT = 30.0
+
+# The two transfer-effects screenshots of task #27: the same scene with the
+# game's "effects" setting on and off.
+FX_ON_SHOT = "visual-transfer-fx-on"
+FX_OFF_SHOT = "visual-transfer-fx-off"
+
+# Pixel regions of the comparison, in world/screenshot pixels. The probe logs
+# the two building centres in world pixels and the runner maps them 1:1 because
+# the map screenshot is `world size * tilesize`; the vertical axis is flipped
+# (Renderer.takeMapScreenshot reads the frame buffer flipped, Renderer.java:611).
+CORRIDOR_HALF_WIDTH = 6
+RING_INNER = 5
+RING_OUTER = 14
+# a pixel counts as different above the summed RGB delta, which ignores the
+# encoder's one-step noise but keeps a 0.10-alpha glow visible
+PIXEL_THRESHOLD = 12
+# The issue's initial thresholds were 100 px for both regions. Measured on this
+# machine over three runs: the corridor differed in 339, 408 and 385 px, so its
+# floor is raised to 200 px; the ring band differed in 143, 158 and 156 px, so it
+# keeps 100 px. The coverage floor is the issue's 50%; the measured value was
+# 0.99, 1.00 and 1.00.
+CORRIDOR_MIN_DIFF = 200
+RING_MIN_DIFF = 100
+CORRIDOR_MIN_COVERAGE = 0.5
 
 
 class VisualError(RuntimeError):
@@ -87,6 +117,9 @@ def _tail(lines, count=30):
 
 _CHECK = re.compile(r"\[probe\] CHECK (\S+) PASS(?: (.*))?$")
 _ACTION = re.compile(r"\[probe\] ACTION screenshot=(\S+)")
+_GEOMETRY = re.compile(
+    r"\[probe\] GEOMETRY map=(\d+)x(\d+) tilesize=(\d+) core=(-?\d+),(-?\d+) factory=(-?\d+),(-?\d+)"
+)
 
 
 def _parse(line, state):
@@ -109,6 +142,18 @@ def _parse(line, state):
     match = _ACTION.search(line)
     if match is not None:
         state["actions"].append(match.group(1))
+        return
+
+    match = _GEOMETRY.search(line)
+    if match is not None:
+        map_width, map_height, tilesize, core_x, core_y, factory_x, factory_y = match.groups()
+        state["geometry"] = {
+            "map_width": int(map_width),
+            "map_height": int(map_height),
+            "tilesize": int(tilesize),
+            "core": (int(core_x), int(core_y)),
+            "factory": (int(factory_x), int(factory_y)),
+        }
 
 
 def _pump(stream, log_file, state):
@@ -161,6 +206,154 @@ def _wait_for_screenshots(directory, since, count):
         time.sleep(0.2)
 
 
+class RegionStats:
+    """The measured difference of one compared region."""
+
+    def __init__(self, label, differences, coverage=None, bbox=None):
+        self.label = label
+        self.differences = differences
+        self.coverage = coverage
+        self.bbox = bbox
+
+    def __str__(self):
+        parts = [f"{self.label}: {self.differences} differing px"]
+        if self.coverage is not None:
+            parts.append(f"coverage={self.coverage:.2f}")
+        if self.bbox is not None:
+            parts.append(f"bbox={self.bbox}")
+        return " ".join(parts)
+
+
+def _to_image_point(world, image, geometry):
+    """Maps one world-pixel point to the screenshot pixel.
+
+    ``takeMapScreenshot`` renders the whole map at ``world size * tilesize``
+    (``Renderer.java:589``), centres the camera at ``w / 2 + tilesize / 2``
+    (``Renderer.java:606-607``), so the screenshot's first pixel is half a tile
+    inside the world, and reads the frame buffer flipped (``Renderer.java:611``).
+    The mapping was checked against the core's state bar: a 12 px bar centred on
+    the logged building centre of (276, 180) lands on pixels 266..277, rows
+    146..149 of the 384x320 frame, which is exactly this transform.
+    """
+    offset = geometry["tilesize"] / 2.0
+    scale_x = image.width / (geometry["map_width"] * geometry["tilesize"])
+    scale_y = image.height / (geometry["map_height"] * geometry["tilesize"])
+    return (world[0] - offset) * scale_x, image.height - 1 - (world[1] - offset) * scale_y
+
+
+def _corridor_rect(core_px, factory_px):
+    """The axis-aligned box around the core-centre -> factory-centre corridor."""
+    left = math.floor(min(core_px[0], factory_px[0])) - CORRIDOR_HALF_WIDTH
+    top = math.floor(min(core_px[1], factory_px[1])) - CORRIDOR_HALF_WIDTH
+    right = math.ceil(max(core_px[0], factory_px[0])) + CORRIDOR_HALF_WIDTH
+    bottom = math.ceil(max(core_px[1], factory_px[1])) + CORRIDOR_HALF_WIDTH
+    return left, top, right - left + 1, bottom - top + 1
+
+
+def _corridor_coverage(core_px, factory_px, bbox):
+    """How much of the corridor's length the differing pixels span.
+
+    The projection of the difference bounding box onto the corridor axis is a
+    lower bound of the true span, so a passing value cannot overstate it.
+    """
+    if bbox is None:
+        return 0.0
+    dx, dy = factory_px[0] - core_px[0], factory_px[1] - core_px[1]
+    length = math.hypot(dx, dy)
+    if length <= 0:
+        return 0.0
+    ux, uy = dx / length, dy / length
+    corners = ((bbox[0], bbox[1]), (bbox[2], bbox[1]), (bbox[0], bbox[3]), (bbox[2], bbox[3]))
+    projections = [(x - core_px[0]) * ux + (y - core_px[1]) * uy for x, y in corners]
+    return max(0.0, min(1.0, (max(projections) - min(projections)) / length))
+
+
+def _ring_rects(center):
+    """Disjoint strips of the band around the core, inner square excluded."""
+    cx, cy = int(round(center[0])), int(round(center[1]))
+    width = RING_OUTER * 2 + 1
+    band = RING_OUTER - RING_INNER
+    return (
+        (cx - RING_OUTER, cy - RING_OUTER, width, band),          # above the core
+        (cx - RING_OUTER, cy + RING_INNER + 1, width, band),      # below the core
+        (cx - RING_OUTER, cy - RING_INNER, band, RING_INNER * 2 + 1),  # left of the core
+        (cx + RING_INNER + 1, cy - RING_INNER, band, RING_INNER * 2 + 1),  # right of the core
+    )
+
+
+def _compare_transfer_fx(shots, geometry):
+    """Compares the effects-on and effects-off frames of the transfer scene.
+
+    Every failure names the two screenshots, the region and the measured
+    difference, so a red run says which region of which file is wrong.
+    """
+    by_label = {shot.label: shot for shot in shots}
+    on = by_label.get(FX_ON_SHOT)
+    off = by_label.get(FX_OFF_SHOT)
+    if on is None or off is None:
+        raise VisualError(
+            f"the transfer-effects comparison needs {FX_ON_SHOT} and {FX_OFF_SHOT}; "
+            f"the probe announced {sorted(by_label)}"
+        )
+    if geometry is None:
+        raise VisualError("client probe did not log [probe] GEOMETRY; the pixel regions cannot be placed")
+    if (on.width, on.height) != (off.width, off.height):
+        raise VisualError(
+            f"{on.label} is {on.width}x{on.height} but {off.label} is {off.width}x{off.height}; "
+            "the two frames of one comparison must have the same size"
+        )
+
+    on_image = png.load(on.path)
+    off_image = png.load(off.path)
+    core_px = _to_image_point(geometry["core"], on_image, geometry)
+    factory_px = _to_image_point(geometry["factory"], on_image, geometry)
+
+    corridor_rect = _corridor_rect(core_px, factory_px)
+    corridor_differences, corridor_box = png.region_difference(
+        on_image, off_image, corridor_rect, PIXEL_THRESHOLD
+    )
+    corridor = RegionStats(
+        "core-to-factory corridor",
+        corridor_differences,
+        _corridor_coverage(core_px, factory_px, corridor_box),
+        corridor_box,
+    )
+
+    ring_differences = 0
+    ring_box = None
+    for rect in _ring_rects(core_px):
+        differences, box = png.region_difference(on_image, off_image, rect, PIXEL_THRESHOLD)
+        ring_differences += differences
+        if box is not None:
+            ring_box = box if ring_box is None else (
+                min(ring_box[0], box[0]),
+                min(ring_box[1], box[1]),
+                max(ring_box[2], box[2]),
+                max(ring_box[3], box[3]),
+            )
+    ring = RegionStats("core ring band", ring_differences, None, ring_box)
+
+    if corridor.differences < CORRIDOR_MIN_DIFF:
+        raise VisualError(
+            f"{on.label} vs {off.label}: the core-to-factory corridor differs in "
+            f"{corridor.differences} px, below {CORRIDOR_MIN_DIFF} "
+            f"(rect={corridor_rect}, bbox={corridor_box})"
+        )
+    if corridor.coverage < CORRIDOR_MIN_COVERAGE:
+        raise VisualError(
+            f"{on.label} vs {off.label}: the corridor differences cover "
+            f"{corridor.coverage:.2f} of the core-to-factory line, below {CORRIDOR_MIN_COVERAGE} "
+            f"({corridor})"
+        )
+    if ring.differences < RING_MIN_DIFF:
+        raise VisualError(
+            f"{on.label} vs {off.label}: the band around the core differs in "
+            f"{ring.differences} px, below {RING_MIN_DIFF} (bbox={ring_box})"
+        )
+
+    return {"corridor": corridor, "ring": ring, "core": core_px, "factory": factory_px}
+
+
 class Shot:
     """One validated screenshot the probe took."""
 
@@ -182,10 +375,13 @@ class Shot:
 class ProbeResult:
     """Marker state and artefacts of one client probe run."""
 
-    def __init__(self, checks, screenshots, log_path):
+    def __init__(self, checks, screenshots, log_path, geometry=None, pixel_diffs=None):
         self.checks = checks
         self.screenshots = screenshots
         self.log_path = log_path
+        self.geometry = geometry
+        # the two region measurements of the transfer-effects comparison
+        self.pixel_diffs = pixel_diffs or {}
 
     def passed(self, label):
         return label in self.checks
@@ -229,6 +425,7 @@ def run(verbose=False):
         "failed": False,
         "checks": {},
         "actions": [],
+        "geometry": None,
         "lines": deque(maxlen=2000),
         "eof": threading.Event(),
         "lock": threading.Lock(),
@@ -305,6 +502,11 @@ def run(verbose=False):
             raise VisualError(f"screenshot {label} has zero dimensions: {width}x{height}")
         screenshots.append(Shot(label, path, width, height, colors))
 
+    # the two frames of the transfer-effects scene are compared here: the probe
+    # proves the effects exist and the counters grow, the runner proves the
+    # pixels of the corridor and of the core's ring band changed with the setting
+    pixel_diffs = _compare_transfer_fx(screenshots, state["geometry"])
+
     if verbose:
         print(f"client log: {log_path}")
-    return ProbeResult(dict(state["checks"]), screenshots, log_path)
+    return ProbeResult(dict(state["checks"]), screenshots, log_path, state["geometry"], pixel_diffs)

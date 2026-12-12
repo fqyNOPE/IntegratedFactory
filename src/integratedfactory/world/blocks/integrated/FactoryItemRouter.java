@@ -110,6 +110,9 @@ public class FactoryItemRouter{
 
                 core.items.remove(item, 1);
                 factory.handleItem(core, item);
+                //visual only: the move above already happened, the effect cannot
+                //change it and is skipped while the effects setting is off
+                TransferFx.feed(core, factory, item.color);
             }
         }
     }
@@ -219,6 +222,8 @@ public class FactoryItemRouter{
 
         core.items.add(item, 1);
         factory.removeStack(item, 1);
+        //one direction of the visual layer only; the collected amount stays exactly one
+        TransferFx.collect(core, factory, item.color);
         return true;
     }
 

@@ -221,6 +221,9 @@ public class FactoryLiquidRouter{
 
         core.liquids.remove(liquid, flow);
         factory.handleLiquid(core, liquid, flow);
+        //visual only: the flow above is what the factory received, the effect
+        //cannot change it and is skipped while the effects setting is off
+        TransferFx.feed(core, factory, liquid.color);
         return flow;
     }
 
@@ -235,6 +238,8 @@ public class FactoryLiquidRouter{
 
         core.handleLiquid(factory, liquid, flow);
         factory.liquids.remove(liquid, flow);
+        //one direction of the visual layer only; the collected amount stays exactly one tick's worth
+        TransferFx.collect(core, factory, liquid.color);
     }
 
     /** Moves up to one tick's worth from the core cache into the port, if its filter accepts it. */

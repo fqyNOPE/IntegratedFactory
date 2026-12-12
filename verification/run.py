@@ -45,7 +45,7 @@ from verification.lib import acceptance, checks  # noqa: E402
 from verification.lib.fixture import BUILD, Fixture, FixtureError, mindustry_version  # noqa: E402
 
 # every case module a full run has to execute, in source order
-HEADLESS_CASES = ("jar", "registration", "smoke", "structure", "power", "items", "liquids", "reload")
+HEADLESS_CASES = ("jar", "registration", "smoke", "structure", "power", "items", "liquids", "fx", "reload")
 ALL_CASES = HEADLESS_CASES + ("visual",)
 RUNS = REPO / "verification" / "runs"
 
