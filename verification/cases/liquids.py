@@ -1,0 +1,181 @@
+"""Liquid routing and output filtering of an integrated factory (task #8).
+
+A formed structure moves liquids in three directions, and this module observes
+each of them from the game side:
+
+* a neighbour pushes liquid into a liquid input port, up to the port's 60-unit
+  capacity;
+* the core pulls one unit per port every tick (60 liquid/s) and only hands it to
+  a factory whose ``block.consumesLiquid(liquid)`` is true;
+* the core collects the factory's ``outputLiquids`` and puts them into a
+  matching output port, or into its own cache when no port takes them;
+* the liquid output port pushes one unit per tick (60 liquid/s) to a neighbour
+  that accepts the liquid, and its filter is a single-liquid whitelist.
+
+The sample factory is the vanilla ``electrolyzer``: 3x3, ``hasPower``,
+``hasLiquids``, it consumes water 10/60 per tick and 1 power per tick, and it
+produces ozone 4/60 and hydrogen 6/60 per tick while crafting. The structure is
+the 8x8 layout of ``structure.py``: a two-tile-thick shell frame, the 2x2 core
+in the left band, a 3x3 electrolyzer in the 4x4 interior, one liquid input port
+and one liquid output port on the top band. A liquid-source outside the frame
+above the input port feeds it water, and a power-source outside the frame
+against the core keeps the electrolyzer at full efficiency, so the craft timing
+is deterministic.
+
+    python verification/run.py liquids
+
+must exit 0 and print ``PASS liquid_input`` and ``PASS liquid_filter``. Every
+case starts with ``fx.reset(...)``, so no case observes the world left by an
+earlier one.
+"""
+
+from verification.lib.checks import check, check_close
+
+PREFIX = "integrated-factory-"
+
+SHELL = PREFIX + "integrated-shell"
+CORE = PREFIX + "factory-core"
+LIQUID_INPUT = PREFIX + "liquid-input-port"
+LIQUID_OUTPUT = PREFIX + "liquid-output-port"
+
+ELECTROLYZER = "electrolyzer"
+# vanilla blocks used from the game side: a deterministic generator, a liquid
+# pusher, and a storage tank so the fixture can observe the outgoing direction
+POWER_SOURCE = "power-source"
+LIQUID_SOURCE = "liquid-source"
+LIQUID_TANK = "liquid-tank"
+
+WATER = "water"
+OZONE = "ozone"
+HYDROGEN = "hydrogen"
+
+# 8x8 structure with a two-tile-thick frame, the layout of items.py and power.py
+BAND = 2
+SIZE = 8
+ORIGIN = (4, 4)
+# 2x2 core, anchored on its lower-left tile inside the left band
+CORE_ANCHOR = (4, 7)
+# liquid ports replace shells of the top band, which keeps the frame closed
+INPUT = (6, 4)
+OUTPUT = (9, 4)
+# 3x3 electrolyzer, anchored on its center tile: it occupies 7..9 x 6..8 and
+# stays inside the 4x4 interior
+ELECTROLYZER_ANCHOR = (8, 7)
+# outside the frame, adjacent to the core's lower-left tile
+GENERATOR_ANCHOR = (3, 7)
+# outside the frame, directly above the liquid input port
+WATER_SOURCE = (6, 3)
+# a 3x3 liquid tank outside the frame; its tile (9, 3) touches the output port
+# at (9, 4), so the port's outgoing direction is observable. Its 1800-unit
+# capacity is large enough that the vanilla fraction rule never pushes liquid
+# back into the smaller port.
+TANK_ANCHOR = (9, 2)
+
+# the capacity check runs on a blank map: this port has no core to drain it
+CAPACITY_PORT = (10, 20)
+CAPACITY_SOURCE = (10, 21)
+
+# a port with 15 ozone pushes one unit per tick, so 10 ticks move 10 units
+PUSH_TICKS = 10
+PUSH_START = 15
+PUSH_EXPECTED = 10
+
+
+def place_structure(fx):
+    """Builds the formed structure with its ports, electrolyzer and supplies."""
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(INPUT[0], INPUT[1], LIQUID_INPUT)
+    fx.place(OUTPUT[0], OUTPUT[1], LIQUID_OUTPUT)
+    fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], POWER_SOURCE)
+    fx.place(WATER_SOURCE[0], WATER_SOURCE[1], LIQUID_SOURCE)
+    fx.config(WATER_SOURCE[0], WATER_SOURCE[1], WATER, kind="liquid")
+
+
+def place_and_scan(fx):
+    """Places the structure and ticks once, so the core has scanned it."""
+    place_structure(fx)
+    fx.tick(1)
+
+
+def core_state(fx):
+    """Returns the core's structure-state fields."""
+    return fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=("formed",))["fields"]
+
+
+def port_state(fx, anchor, fields=()):
+    """Returns the building snapshot of a port."""
+    return fx.building(anchor[0], anchor[1], fields=fields)
+
+
+def liquid(build, name):
+    """Returns the amount of ``name`` held by a building snapshot."""
+    return build["liquids"].get(name, 0)
+
+
+def test_liquid_input(fx):
+    """A port takes liquid from a neighbour; the core feeds only the electrolyzer."""
+    fx.reset(48, 48)
+    fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1], LIQUID_INPUT)
+    fx.place(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], LIQUID_SOURCE)
+    fx.config(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], WATER, kind="liquid")
+    # the liquid-source refills itself every tick, so the port must stop at 60
+    fx.tick(30)
+
+    port = port_state(fx, CAPACITY_PORT)
+    check_close("liquid_input.capacity", liquid(port, WATER), 60.0)
+
+    fx.reset(48, 48)
+    place_and_scan(fx)
+    check("liquid_input.formed", core_state(fx)["formed"], True)
+
+    # 60 water/s crosses the input port; the electrolyzer consumes 10/60 per tick,
+    # so 180 ticks is far more than one craft
+    fx.tick(180)
+
+    electrolyzer = fx.building(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1])
+    check("liquid_input", liquid(electrolyzer, WATER) > 0, True)
+    # the water stays on the input side: the output port and the core cache only
+    # ever see the electrolyzer's products
+    check_close("liquid_input.output-port-empty", liquid(port_state(fx, OUTPUT), WATER), 0.0)
+    # products never travel backwards into the input side
+    input_port = port_state(fx, INPUT)
+    check("liquid_input.input-port-clean", liquid(input_port, OZONE) + liquid(input_port, HYDROGEN) == 0, True)
+
+
+def test_liquid_filter(fx):
+    """An ozone filter lets only ozone through; hydrogen waits in the core cache."""
+    fx.reset(48, 48)
+    place_and_scan(fx)
+    check("liquid_filter.formed", core_state(fx)["formed"], True)
+
+    # whitelist: only ozone may pass through this port
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    check("liquid_filter.configured", port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"], OZONE)
+
+    fx.tick(180)
+
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("liquid_filter", liquid(out, OZONE) > 0 and liquid(out, HYDROGEN) == 0, True)
+    check("liquid_filter.hydrogen-kept", liquid(core, HYDROGEN) > 0, True)
+
+    # the port pushes 60 liquid/s to an adjacent acceptor; a blank map isolates
+    # the outgoing direction from the electrolyzer still producing
+    fx.reset(48, 48)
+    fx.place(OUTPUT[0], OUTPUT[1], LIQUID_OUTPUT)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.place(TANK_ANCHOR[0], TANK_ANCHOR[1], LIQUID_TANK)
+    fx.set(OUTPUT[0], OUTPUT[1], liquids={OZONE: PUSH_START})
+    fx.tick(PUSH_TICKS)
+
+    pushed = liquid(fx.building(TANK_ANCHOR[0], TANK_ANCHOR[1]), OZONE)
+    kept = liquid(port_state(fx, OUTPUT), OZONE)
+    check_close("liquid_filter.conserved", pushed + kept, PUSH_START)
+    check_close("liquid_filter.push-rate", pushed, PUSH_EXPECTED, tolerance=0.05)
+    check_close("liquid_filter.kept", kept, PUSH_START - PUSH_EXPECTED, tolerance=0.05)

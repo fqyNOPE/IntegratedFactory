@@ -8,8 +8,9 @@ import static mindustry.Vars.*;
 
 /**
  * The 2x2 core of an integrated factory. It owns the structure state, the power
- * graph and item routing; the scans themselves live in {@link FactoryStructure}
- * and {@link FactoryPower}, the item rules in {@link FactoryItemRouter}.
+ * graph and logistics; the scans themselves live in {@link FactoryStructure}
+ * and {@link FactoryPower}, the item rules in {@link FactoryItemRouter} and the
+ * liquid rules in {@link FactoryLiquidRouter}.
  */
 public class FactoryCore extends Block{
     /** Timer slot for the core's item transfer, one move per {@link FactoryItemRouter#ticksPerItem}. */
@@ -60,9 +61,13 @@ public class FactoryCore extends Block{
                 scanStructure();
             }
 
-            //an unformed structure neither takes nor hands over items, and nothing is
+            //an unformed structure neither takes nor hands over anything, and nothing is
             //cached, so the first tick after it forms already routes
             if(formed){
+                //liquids move every tick: 60 units per second is one unit per tick per port
+                FactoryLiquidRouter.takeInputs(this);
+                FactoryLiquidRouter.collectOutputs(this);
+
                 if(timer(timerItemTransfer, FactoryItemRouter.ticksPerItem)){
                     FactoryItemRouter.takeInputs(this);
                 }

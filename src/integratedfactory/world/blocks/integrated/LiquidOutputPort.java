@@ -1,10 +1,29 @@
 package integratedfactory.world.blocks.integrated;
 
+import arc.scene.ui.layout.Table;
+import arc.util.*;
+import arc.util.io.*;
+import mindustry.gen.Building;
+import mindustry.type.Liquid;
 import mindustry.world.Block;
+import mindustry.world.blocks.ItemSelection;
+
+import static mindustry.Vars.*;
 
 /**
  * A 1x1 port that buffers liquids produced by the structure and pushes them to
- * neighbouring pipes through an optional liquid filter.
+ * neighbouring blocks through an optional liquid filter.
+ *
+ * <p>The filter is a single-liquid whitelist, the same shape as the vanilla
+ * {@link mindustry.world.blocks.sandbox.LiquidSource LiquidSource}:
+ * {@code config(Liquid)} sets it, a clear sets it back to {@code null}, and
+ * {@code null} lets every liquid through. The value is saved with the building
+ * and travels over the vanilla config channel, so no extra sync field is
+ * needed.
+ *
+ * <p>The port pushes one unit every tick (60 liquid/s), only into a neighbour
+ * that accepts the liquid. A liquid that no neighbour accepts stays in the
+ * port; the port does not void it.
  */
 public class LiquidOutputPort extends Block{
 
@@ -13,5 +32,79 @@ public class LiquidOutputPort extends Block{
         destructible = true;
         hasLiquids = true;
         liquidCapacity = 60f;
+        //pushing one unit per tick needs an update of its own
+        update = true;
+        configurable = true;
+        saveConfig = true;
+        clearOnDoubleTap = true;
+
+        config(Liquid.class, (LiquidOutputPortBuild build, Liquid liquid) -> build.filter = liquid);
+        configClear((LiquidOutputPortBuild build) -> build.filter = null);
+    }
+
+    public class LiquidOutputPortBuild extends Building{
+        /** The only liquid this port lets through; {@code null} means no filter. */
+        public @Nullable Liquid filter;
+
+        @Override
+        public boolean acceptLiquid(Building source, Liquid liquid){
+            return (filter == null || filter == liquid) && FactoryLiquidRouter.total(liquids) < liquidCapacity;
+        }
+
+        @Override
+        public void updateTile(){
+            Liquid liquid = allowedLiquid();
+            if(liquid == null) return;
+
+            //the port pushes a fixed one unit per tick, so its rate is exactly 60 liquid/s
+            float remaining = Math.min(FactoryLiquidRouter.liquidPerTick, liquids.get(liquid));
+
+            for(int i = 0; i < proximity.size && remaining > 0.0001f; i++){
+                Building other = proximity.get(i);
+                if(other == this || other.team != team) continue;
+
+                //follow the vanilla liquid path, so bridges and junctions are handled
+                Building dest = other.getLiquidDestination(self(), liquid);
+                if(dest == null || dest == this || dest.team != team || dest.liquids == null) continue;
+
+                float space = dest.block.liquidCapacity - dest.liquids.get(liquid);
+                if(space <= 0.0001f || !dest.acceptLiquid(self(), liquid)) continue;
+
+                float flow = Math.min(remaining, space);
+                dest.handleLiquid(self(), liquid, flow);
+                liquids.remove(liquid, flow);
+                remaining -= flow;
+            }
+        }
+
+        /** The first held liquid this port's filter allows, in content order; {@code null} when none. */
+        private @Nullable Liquid allowedLiquid(){
+            for(Liquid liquid : content.liquids()){
+                if(liquids.get(liquid) > 0f && (filter == null || filter == liquid)) return liquid;
+            }
+            return null;
+        }
+
+        @Override
+        public Liquid config(){
+            return filter;
+        }
+
+        @Override
+        public void buildConfiguration(Table table){
+            ItemSelection.buildTable(LiquidOutputPort.this, table, content.liquids(), () -> filter, this::configure, selectionRows, selectionColumns);
+        }
+
+        @Override
+        public void write(Writes write){
+            super.write(write);
+            write.s(filter == null ? -1 : filter.id);
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            filter = content.liquid(read.s());
+        }
     }
 }
