@@ -28,9 +28,10 @@ public class FactoryCore extends Block{
         update = true;
 
         hasItems = true;
+        //the capacity counts each item kind, not the total: see FactoryItemRouter
         itemCapacity = 200;
         hasLiquids = true;
-        liquidCapacity = 200f;
+        liquidCapacity = 500f;
 
         //the core itself neither consumes nor produces power; it only merges the
         //power graphs of the factories inside the structure
@@ -69,10 +70,11 @@ public class FactoryCore extends Block{
             //an unformed structure neither takes nor hands over anything, and nothing is
             //cached, so the first tick after it forms already routes
             if(formed){
-                //liquids move every tick: 60 units per second is one unit per tick per port
+                //liquids move every tick: 300 units per second is five units per tick per port
                 FactoryLiquidRouter.takeInputs(this);
                 FactoryLiquidRouter.collectOutputs(this);
 
+                //items move every tick too: 60 per second is one item per tick per port
                 if(timer(timerItemTransfer, FactoryItemRouter.ticksPerItem)){
                     FactoryItemRouter.takeInputs(this);
                 }
@@ -87,11 +89,18 @@ public class FactoryCore extends Block{
                 ? FactoryPower.inside(this, result.x, result.y, result.width, result.height)
                 : new Seq<>();
 
+            //an interior factory may still hold a power link that leaves the frame: a
+            //node placed while the frame was open, or a laser that passed through the
+            //core's own tiles. Cut it before the graph is rebuilt, so outside power
+            //cannot reach an interior factory without going through the core.
+            boolean cleared = result.formed
+                && FactoryPower.clearOutsideLinks(inside, result.x, result.y, result.width, result.height);
+
             boolean changed = result.formed != formed || !FactoryPower.sameSet(inside, powerInside);
 
             //split with the previous connection set, which is still visible before the
             //fields below change; the reflow afterwards rebuilds from the new set
-            if(changed && powerMerged){
+            if((changed || cleared) && powerMerged){
                 FactoryPower.detach(this);
             }
 
@@ -104,7 +113,7 @@ public class FactoryCore extends Block{
             powerMerged = result.formed;
             powerInside = inside;
 
-            if(changed){
+            if(changed || cleared){
                 FactoryPower.reflow(this);
             }
         }

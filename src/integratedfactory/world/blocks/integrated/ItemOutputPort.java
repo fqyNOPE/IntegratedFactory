@@ -25,8 +25,9 @@ import static mindustry.Vars.*;
  * vanilla config channel, so no extra sync field is needed.
  *
  * <p>The port pushes one item every {@link FactoryItemRouter#ticksPerItem} ticks
- * (10 items per second), only into a neighbour that accepts it. An item that no
- * neighbour accepts stays in the port; the port does not void it.
+ * (60 items per second), only into a neighbour that accepts it. An item that no
+ * neighbour accepts stays in the port; the port does not void it. The capacity
+ * counts each item kind (100 of each), so one kind cannot fill the whole port.
  */
 public class ItemOutputPort extends Block{
 
@@ -34,7 +35,7 @@ public class ItemOutputPort extends Block{
         super(name);
         destructible = true;
         hasItems = true;
-        itemCapacity = 20;
+        itemCapacity = 100;
         //pushing one item per tick window needs an update of its own
         update = true;
         configurable = true;
@@ -51,7 +52,7 @@ public class ItemOutputPort extends Block{
 
         @Override
         public boolean acceptItem(Building source, Item item){
-            return (filter == null || filter == item) && items.total() < itemCapacity;
+            return (filter == null || filter == item) && items.get(item) < itemCapacity;
         }
 
         @Override

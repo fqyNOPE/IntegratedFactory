@@ -3,11 +3,12 @@
 A formed structure moves items in three directions, and this module observes
 each of them from the game side:
 
-* a neighbour pushes items into an item input port, up to the port's capacity;
-* the core pulls one item per port every six ticks (10 items/s), and only hands
-  it to a factory whose ``block.consumesItem(item)`` is true;
+* a neighbour pushes items into an item input port, up to 100 of each item;
+* the core pulls one item per port every tick (60 items/s), and only hands it to
+  a factory whose ``block.consumesItem(item)`` is true;
 * the core collects the factory's ``outputItems`` and puts them into a matching
-  output port, or into its own cache when no port takes them.
+  output port, or into its own cache when no port takes them;
+* the core cache holds 200 of each item, not 200 items in total.
 
 The sample factory is the vanilla ``surge-smelter``: 3x3, ``hasPower``, it
 consumes copper 3, lead 4, titanium 2 and silicon 3 per craft and produces one
@@ -60,12 +61,27 @@ GENERATOR_ANCHOR = (3, 7)
 # the capacity check runs on a blank map: this port has no core to drain it
 CAPACITY_PORT = (10, 20)
 CAPACITY_ROUTER = (10, 21)
-# a router above the port pushes one item every 8 ticks; 25 items is more than
-# the port's 20, so the remainder must stay in the router
-ROUTER_ITEMS = {"copper": 25}
+CAPACITY_ROUTER_2 = (11, 20)
+# a router pushes one item every 8 ticks. The port holds 100 of each item, so
+# 125 copper and 105 lead leave one stack short: the 101st item of each kind must
+# stay in its router instead of being stacked on top of the other item
+ROUTER_ITEMS = {"copper": 125}
+ROUTER_LEAD = {"lead": 105}
 # a vanilla container above the output port accepts items, so the outgoing
 # direction and rate are observable
 CONTAINER_ANCHOR = (9, 2)
+
+# a 10x10 structure has a 6x6 interior, enough for a 3x3 surge-smelter and a 2x2
+# graphite-press at the same time, so two kinds of item can fill the core cache
+STORAGE_ORIGIN = (4, 4)
+STORAGE_SIZE = 10
+STORAGE_CORE_ANCHOR = (4, 7)
+STORAGE_SMELTER_ANCHOR = (7, 7)
+STORAGE_PRESS_ANCHOR = (10, 7)
+GRAPHITE_PRESS = "graphite-press"
+# both factories are seeded one item past the 200-per-kind core capacity
+STORAGE_SEED = 201
+STORAGE_TICKS = 220
 
 
 def place_structure(fx):
@@ -107,20 +123,26 @@ def port_state(fx, anchor, fields=()):
 
 
 def test_item_input(fx):
-    """A port fills up to 20; the core drains only items a factory consumes."""
+    """A port holds 100 of each item; the core drains only items a factory consumes."""
     fx.reset(48, 48)
     fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1], ITEM_INPUT)
     fx.place(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1], ROUTER)
-    # the router is seeded above its own capacity because it is only the fixture's
-    # way of making a real block push; the port is the building under test
+    fx.place(CAPACITY_ROUTER_2[0], CAPACITY_ROUTER_2[1], ROUTER)
+    # the routers are seeded above their own capacity because they are only the
+    # fixture's way of making real blocks push; the port is the building under test
     fx.set(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1], items=ROUTER_ITEMS)
-    fx.tick(200)
+    fx.set(CAPACITY_ROUTER_2[0], CAPACITY_ROUTER_2[1], items=ROUTER_LEAD)
+    # 125 pushes at one item every 8 ticks is 1000 ticks; 1100 leaves slack
+    fx.tick(1100)
 
     port = port_state(fx, CAPACITY_PORT)
-    check("item_input.capacity", port["itemsTotal"], 20)
-    check("item_input.capacity-item", port["items"].get("copper", 0), 20)
+    check("item_input.capacity-item", port["items"].get("copper", 0), 100)
+    check("item_input.capacity-second-item", port["items"].get("lead", 0), 100)
+    check("item_input.capacity-total", port["itemsTotal"], 200)
     router = fx.building(CAPACITY_ROUTER[0], CAPACITY_ROUTER[1])
-    check("item_input.neighbour-kept", router["items"].get("copper", 0), 5)
+    check("item_input.neighbour-kept", router["items"].get("copper", 0), 25)
+    router_2 = fx.building(CAPACITY_ROUTER_2[0], CAPACITY_ROUTER_2[1])
+    check("item_input.neighbour-kept-second", router_2["items"].get("lead", 0), 5)
 
     fx.reset(48, 48)
     place_and_scan(fx)
@@ -159,14 +181,14 @@ def test_item_output(fx):
           port_state(fx, INPUT_B)["itemsTotal"], 0)
 
     # a container against the port observes the outgoing direction and its rate:
-    # one item every six ticks is exactly 10 items in 60 ticks
+    # one item per tick is exactly 60 items in 60 ticks
     fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
-    fx.set(OUTPUT[0], OUTPUT[1], items={"surge-alloy": 15})
+    fx.set(OUTPUT[0], OUTPUT[1], items={"surge-alloy": 100})
     fx.tick(60)
 
     pushed = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"].get("surge-alloy", 0)
-    check("item_output.push-rate", pushed, 10)
-    check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 15 - pushed)
+    check("item_output.push-rate", pushed, 60)
+    check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 100 - pushed)
 
 
 def test_item_filter(fx):
@@ -213,12 +235,10 @@ def test_all_four_ingredients(fx):
     exactly. One craft is 3 copper + 4 lead + 2 titanium + 3 silicon, and the
     smelter accepts up to 20 of each ingredient, so all four can be delivered.
 
-    The ticks are 150 instead of the 120 the AC names: 2 ports move one item
-    every 6 ticks, so 40 items take 120 ticks of transfers, and the shared
-    core timer may still be up to one interval away from its next move at tick
-    120. The extra 30 ticks remove that phase dependence; the assertions are
-    about the delivered ingredients and the drained ports, not about the
-    exact tick a craft starts.
+    The ticks are 150 instead of the 120 the AC names: the ports move 40 items in
+    20 ticks, but the craft still takes 75 ticks and the assertions are about the
+    delivered ingredients and the drained ports, not about the exact tick a craft
+    starts.
     """
     fx.reset(48, 48)
     place_and_scan(fx)
@@ -234,4 +254,41 @@ def test_all_four_ingredients(fx):
 
     drained = port_state(fx, INPUT_A)["itemsTotal"] + port_state(fx, INPUT_B)["itemsTotal"]
     check("item_input_all.ports-drained", drained, 0)
+
+
+def test_item_core_storage(fx):
+    """The core stores 200 of each item; the 201st stays in its factory.
+
+    Two factories produce two different items and the structure has no output
+    port, so everything the core collects lands in its cache. Each factory is
+    seeded with 201 items (the fixture may seed past a block's capacity, exactly
+    as the router cases do): 200 must move into the core and the last one must
+    be refused. The core then holds 400 items while its capacity is 200, which is
+    only possible when the limit counts each item kind instead of the total.
+    """
+    fx.reset(48, 48)
+    for dx in range(STORAGE_SIZE):
+        for dy in range(STORAGE_SIZE):
+            if dx < 2 or dy < 2 or dx >= STORAGE_SIZE - 2 or dy >= STORAGE_SIZE - 2:
+                fx.place(STORAGE_ORIGIN[0] + dx, STORAGE_ORIGIN[1] + dy, SHELL)
+
+    fx.place(STORAGE_CORE_ANCHOR[0], STORAGE_CORE_ANCHOR[1], CORE)
+    fx.place(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1], SURGE_SMELTER)
+    fx.place(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1], GRAPHITE_PRESS)
+    fx.tick(1)
+    check("item_core_storage.formed", core_state(fx)["formed"], True)
+
+    fx.set(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1], items={"surge-alloy": STORAGE_SEED})
+    fx.set(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1], items={"graphite": STORAGE_SEED})
+    fx.tick(STORAGE_TICKS)
+
+    core = fx.building(STORAGE_CORE_ANCHOR[0], STORAGE_CORE_ANCHOR[1])
+    check("item_core_storage.alloy", core["items"].get("surge-alloy", 0), 200)
+    check("item_core_storage.graphite", core["items"].get("graphite", 0), 200)
+    check("item_core_storage.total", core["itemsTotal"], 400)
+
+    smelter = fx.building(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1])
+    check("item_core_storage.alloy-refused", smelter["items"].get("surge-alloy", 0), STORAGE_SEED - 200)
+    press = fx.building(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1])
+    check("item_core_storage.graphite-refused", press["items"].get("graphite", 0), STORAGE_SEED - 200)
 

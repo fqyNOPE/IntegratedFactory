@@ -32,21 +32,21 @@ import static mindustry.Vars.*;
  * does that itself, in its own {@code updateTile()}.</li>
  * </ul>
  *
- * <p>The spec asks for 60 liquid per second per port, which at 60 ticks per
- * second is one unit per tick; both directions therefore run every tick instead
- * of on a timer. Both directions depend on the scan, so a caller only routes
- * while {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is
- * cached between ticks: a structure that just formed or lost a factory is
+ * <p>The spec asks for 300 liquid per second per port, which at 60 ticks per
+ * second is five units per tick; both directions therefore run every tick
+ * instead of on a timer. Both directions depend on the scan, so a caller only
+ * routes while {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing
+ * is cached between ticks: a structure that just formed or lost a factory is
  * routed by the next tick.
  */
 public class FactoryLiquidRouter{
-    /** One unit per tick equals the spec's 60 liquid per second. */
-    public static final float liquidPerTick = 1f;
+    /** Five units per tick equals the spec's 300 liquid per second. */
+    public static final float liquidPerTick = 5f;
 
     private FactoryLiquidRouter(){
     }
 
-    /** Moves at most one unit per input port to a factory that consumes it. */
+    /** Moves up to {@code liquidPerTick} units per input port to a factory that consumes it. */
     public static void takeInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -75,7 +75,7 @@ public class FactoryLiquidRouter{
         }
     }
 
-    /** Moves up to one unit per output liquid per factory into a port or the core cache. */
+    /** Moves up to one tick's worth per output liquid per factory into a port or the core cache. */
     public static void collectOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -145,7 +145,7 @@ public class FactoryLiquidRouter{
         return null;
     }
 
-    /** Puts up to one unit into a matching port, an unfiltered port or the core cache, in that order. */
+    /** Puts up to one tick's worth into a matching port, an unfiltered port or the core cache, in that order. */
     private static void collect(FactoryCore.FactoryCoreBuild core, Seq<LiquidOutputPort.LiquidOutputPortBuild> ports, Building factory, Liquid liquid){
         float available = Math.min(liquidPerTick, factory.liquids.get(liquid));
         if(available <= 0f) return;

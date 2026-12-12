@@ -25,7 +25,7 @@ import static mindustry.Vars.*;
  * and travels over the vanilla config channel, so no extra sync field is
  * needed.
  *
- * <p>The port pushes one unit every tick (60 liquid/s), only into a neighbour
+ * <p>The port pushes five units every tick (300 liquid/s), only into a neighbour
  * that accepts the liquid. A liquid that no neighbour accepts stays in the
  * port; the port does not void it.
  */
@@ -35,7 +35,7 @@ public class LiquidOutputPort extends Block{
         super(name);
         destructible = true;
         hasLiquids = true;
-        liquidCapacity = 60f;
+        liquidCapacity = 500f;
         //pushing one unit per tick needs an update of its own
         update = true;
         configurable = true;
@@ -60,7 +60,7 @@ public class LiquidOutputPort extends Block{
             Liquid liquid = allowedLiquid();
             if(liquid == null) return;
 
-            //the port pushes a fixed one unit per tick, so its rate is exactly 60 liquid/s
+            //the port pushes a fixed five units per tick, so its rate is exactly 300 liquid/s
             float remaining = Math.min(FactoryLiquidRouter.liquidPerTick, liquids.get(liquid));
 
             for(int i = 0; i < proximity.size && remaining > 0.0001f; i++){

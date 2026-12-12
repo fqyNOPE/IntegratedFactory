@@ -73,6 +73,39 @@ public class FactoryPower{
     }
 
     /**
+     * Removes every power link that leaves the scanned rectangle from the
+     * interior factories, in both directions, and reports whether a link was cut.
+     * A power node added while the frame was open, or one whose laser passed
+     * through the core's own tiles instead of the insulated shell, leaves such a
+     * link behind; without this, external power would reach a factory inside the
+     * structure without passing through the core.
+     */
+    public static boolean clearOutsideLinks(Seq<Building> inside, int x, int y, int width, int height){
+        boolean cleared = false;
+
+        for(int i = 0; i < inside.size; i++){
+            Building building = inside.get(i);
+            if(building.power == null || building.power.links.size == 0) continue;
+
+            //walk backwards so the link at index j is the one removeValue() drops
+            for(int j = building.power.links.size - 1; j >= 0; j--){
+                int pos = building.power.links.get(j);
+                Tile tile = world.tile(pos);
+                if(tile != null && tile.x >= x && tile.x < x + width && tile.y >= y && tile.y < y + height) continue;
+
+                building.power.links.removeValue(pos);
+                //keep the other end from listing a link that no longer exists
+                if(tile != null && tile.build != null && tile.build.power != null){
+                    tile.build.power.links.removeValue(building.pos());
+                }
+                cleared = true;
+            }
+        }
+
+        return cleared;
+    }
+
+    /**
      * Splits the core's current graph so every connected branch gets its own
      * graph. {@link PowerGraph#remove(Building)} also removes the old graph's
      * updater and updates each branch, so a factory that just left a structure

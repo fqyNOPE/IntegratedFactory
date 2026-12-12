@@ -39,11 +39,11 @@ import static mindustry.Vars.*;
  */
 public class FactoryItemRouter{
     /**
-     * Ticks between two moves through one port. The spec asks for 10 items per
-     * second per port, so at 60 ticks per second one item moves every 6 ticks;
-     * the ports use the same interval for pushing items out.
+     * Ticks between two moves through one port. The spec asks for 60 items per
+     * second per port, so at 60 ticks per second one item moves every tick; the
+     * ports use the same interval for pushing items out.
      */
-    public static final float ticksPerItem = 6f;
+    public static final float ticksPerItem = 1f;
 
     private FactoryItemRouter(){
     }
@@ -169,8 +169,9 @@ public class FactoryItemRouter{
             }
         }
 
-        //no port can take it, so it waits in the core; if that is full it waits in the factory
-        if(core.items.total() < core.block.itemCapacity){
+        //no port can take it, so it waits in the core; if that is full it waits in the factory.
+        //The core counts each item kind, not its total, so one kind cannot fill the cache
+        if(core.items.get(item) < core.block.itemCapacity){
             core.items.add(item, 1);
             factory.removeStack(item, 1);
             return true;

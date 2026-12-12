@@ -15,8 +15,12 @@ directly against the core from outside the frame, which keeps the frame intact.
     python verification/run.py power
 
 must exit 0 and print ``PASS power_join`` and ``PASS power_leave`` lines, plus
-the replacement case's checks. Each case starts with ``fx.reset(...)``, so it
-never observes the world left by another case.
+the replacement case's checks. One further case keeps external laser power out
+of the structure: a beam node outside the frame must not reach the interior
+press.
+
+Each case starts with ``fx.reset(...)``, so it never observes the world left by
+another case.
 """
 
 from verification.lib.checks import check, check_close
@@ -30,6 +34,17 @@ CORE = PREFIX + "factory-core"
 # not be a PowerNode (a node would laser-link to the press and bypass the core)
 PRESS = "multi-press"
 GENERATOR = "solar-panel"
+# external power that must not reach the press directly. A beam node fires a
+# straight laser that stops on the shell's insulated tiles, which is the same
+# Building.isInsulated() predicate PowerNode.insulated() raycasts for; the fixture
+# cannot trigger a power node's placed() auto-link (tile.setBlock skips placed(),
+# only player construction calls it), so the beam is the observable laser path
+BEAM_NODE = "beam-node"
+POWER_SOURCE = "power-source"
+
+# above the press: the beam points down through two shell tiles before the press
+BEAM_ANCHOR = (8, 3)
+BEAM_SOURCE_ANCHOR = (8, 2)
 
 # 8x8 structure with a two-tile-thick frame, the same layout as structure.py
 BAND = 2
@@ -48,13 +63,18 @@ STATE_FIELDS = ("formed",)
 
 def place_structure(fx):
     """Builds the formed structure, the interior press and the external power."""
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(PRESS_ANCHOR[0], PRESS_ANCHOR[1], PRESS)
+    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], GENERATOR)
+
+
+def place_frame(fx):
+    """Builds the shell frame."""
     for dx in range(SIZE):
         for dy in range(SIZE):
             if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
                 fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
-    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
-    fx.place(PRESS_ANCHOR[0], PRESS_ANCHOR[1], PRESS)
-    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], GENERATOR)
 
 
 def core_state(fx):
@@ -147,3 +167,29 @@ def test_power_factory_replaced(fx):
     fx.tick(5)
     check("power_replace.same-step-rejoined", power(fx, PRESS_ANCHOR)["graph"], power(fx, CORE_ANCHOR)["graph"])
     check("power_replace.same-step-status", power(fx, PRESS_ANCHOR)["status"] > 0, True)
+
+
+def place_bare_structure(fx):
+    """Builds the frame, the core and the interior press, with no generator."""
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(PRESS_ANCHOR[0], PRESS_ANCHOR[1], PRESS)
+
+
+def test_power_laser_insulated(fx):
+    """A beam node outside the frame cannot shoot power through the shell."""
+    fx.reset(48, 48)
+    place_bare_structure(fx)
+    check("power_laser.formed", core_state(fx)["formed"], True)
+
+    # the beam points straight down through two shell tiles into the press
+    fx.place(BEAM_ANCHOR[0], BEAM_ANCHOR[1], BEAM_NODE)
+    fx.place(BEAM_SOURCE_ANCHOR[0], BEAM_SOURCE_ANCHOR[1], POWER_SOURCE)
+    fx.tick(5)
+
+    press = power(fx, PRESS_ANCHOR)
+    core = power(fx, CORE_ANCHOR)
+    beam = power(fx, BEAM_ANCHOR)
+    check_close("power_laser.press-status", press["status"], 0.0)
+    check("power_laser.press-on-core", press["graph"], core["graph"])
+    check("power_laser.beam-separate", press["graph"] != beam["graph"], True)

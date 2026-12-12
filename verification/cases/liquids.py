@@ -3,14 +3,15 @@
 A formed structure moves liquids in three directions, and this module observes
 each of them from the game side:
 
-* a neighbour pushes liquid into a liquid input port, up to the port's 60-unit
+* a neighbour pushes liquid into a liquid input port, up to the port's 500-unit
   capacity;
-* the core pulls one unit per port every tick (60 liquid/s) and only hands it to
-  a factory whose ``block.consumesLiquid(liquid)`` is true;
+* the core pulls five units per port every tick (300 liquid/s) and only hands it
+  to a factory whose ``block.consumesLiquid(liquid)`` is true;
 * the core collects the factory's ``outputLiquids`` and puts them into a
   matching output port, or into its own cache when no port takes them;
-* the liquid output port pushes one unit per tick (60 liquid/s) to a neighbour
-  that accepts the liquid, and its filter is a single-liquid whitelist.
+* the liquid output port pushes five units per tick (300 liquid/s) to a
+  neighbour that accepts the liquid, and its filter is a single-liquid whitelist;
+* the core cache holds 500 units of liquid in total.
 
 The sample factory is the vanilla ``electrolyzer``: 3x3, ``hasPower``,
 ``hasLiquids``, it consumes water 10/60 per tick and 1 power per tick, and it
@@ -75,10 +76,13 @@ TANK_ANCHOR = (9, 2)
 CAPACITY_PORT = (10, 20)
 CAPACITY_SOURCE = (10, 21)
 
-# a port with 15 ozone pushes one unit per tick, so 10 ticks move 10 units
-PUSH_TICKS = 10
-PUSH_START = 15
-PUSH_EXPECTED = 10
+# a port with 500 ozone pushes five units per tick, so 60 ticks move 300 units
+PUSH_TICKS = 60
+PUSH_START = 500
+PUSH_EXPECTED = 300
+
+# the core cache case seeds one factory far past the 500-unit core capacity
+STORAGE_SEED = 1000
 
 
 def place_structure(fx):
@@ -124,11 +128,11 @@ def test_liquid_input(fx):
     fx.place(CAPACITY_PORT[0], CAPACITY_PORT[1], LIQUID_INPUT)
     fx.place(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], LIQUID_SOURCE)
     fx.config(CAPACITY_SOURCE[0], CAPACITY_SOURCE[1], WATER, kind="liquid")
-    # the liquid-source refills itself every tick, so the port must stop at 60
+    # the liquid-source refills itself every tick, so the port must stop at 500
     fx.tick(30)
 
     port = port_state(fx, CAPACITY_PORT)
-    check_close("liquid_input.capacity", liquid(port, WATER), 60.0)
+    check_close("liquid_input.capacity", liquid(port, WATER), 500.0)
 
     fx.reset(48, 48)
     place_and_scan(fx)
@@ -165,7 +169,7 @@ def test_liquid_filter(fx):
     check("liquid_filter", liquid(out, OZONE) > 0 and liquid(out, HYDROGEN) == 0, True)
     check("liquid_filter.hydrogen-kept", liquid(core, HYDROGEN) > 0, True)
 
-    # the port pushes 60 liquid/s to an adjacent acceptor; a blank map isolates
+    # the port pushes 300 liquid/s to an adjacent acceptor; a blank map isolates
     # the outgoing direction from the electrolyzer still producing
     fx.reset(48, 48)
     fx.place(OUTPUT[0], OUTPUT[1], LIQUID_OUTPUT)
@@ -179,3 +183,32 @@ def test_liquid_filter(fx):
     check_close("liquid_filter.conserved", pushed + kept, PUSH_START)
     check_close("liquid_filter.push-rate", pushed, PUSH_EXPECTED, tolerance=0.05)
     check_close("liquid_filter.kept", kept, PUSH_START - PUSH_EXPECTED, tolerance=0.05)
+
+
+def test_liquid_core_storage(fx):
+    """The core holds 500 units of liquid in total; the rest waits in the factory.
+
+    The structure has no liquid output port, so the electrolyzer's ozone can only
+    go into the core cache. The electrolyzer is seeded with 1000 units, which is
+    more than the core's 500-unit capacity: after enough ticks the core must be
+    exactly full and the remaining 500 units must still be in the factory.
+    """
+    fx.reset(48, 48)
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.tick(1)
+    check("liquid_core_storage.formed", core_state(fx)["formed"], True)
+
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={OZONE: STORAGE_SEED})
+    # five units per tick; 120 ticks request 600, more than the 500-unit capacity
+    fx.tick(120)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_core_storage.core", liquid(core, OZONE), 500.0)
+    electrolyzer = fx.building(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1])
+    check_close("liquid_core_storage.factory-kept", liquid(electrolyzer, OZONE), STORAGE_SEED - 500)
