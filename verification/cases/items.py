@@ -28,7 +28,7 @@ must exit 0 and print ``PASS item_input``, ``PASS item_output`` and
 observes the world left by an earlier one.
 """
 
-from verification.lib.checks import check
+from verification.lib.checks import check, check_true
 
 PREFIX = "integrated-factory-"
 
@@ -437,4 +437,150 @@ def test_item_output_multi_push(fx):
     out = port_state(fx, OUTPUT)
     check("item_output_multi_push.copper-kept", out["items"].get("copper", 0), 40)
     check("item_output_multi_push.lead-kept", out["items"].get("lead", 0), 40)
+
+
+# a 12x12 structure has an 8x8 interior, enough for two 2x2 graphite-presses
+# side by side (task #17). The press consumes 2 coal per 90-tick craft and holds
+# 10 items of every kind, so one port at 1 item/tick can keep two of them busy.
+SUPPLY_ORIGIN = (4, 4)
+SUPPLY_SIZE = 12
+SUPPLY_CORE_ANCHOR = (4, 7)
+SUPPLY_INPUT = (6, 4)
+# in tile order the interior scan sees press A first, then press B
+SUPPLY_PRESS_A = (7, 7)    # occupies 7..8 x 7..8
+SUPPLY_PRESS_B = (11, 7)   # occupies 11..12 x 7..8
+SUPPLY_TICKS = 180
+COAL = "coal"
+GRAPHITE = "graphite"
+
+
+def place_item_supply_structure(fx, factories=(SUPPLY_PRESS_A, SUPPLY_PRESS_B)):
+    """Builds the 12x12 structure with one item input port and the presses."""
+    for dx in range(SUPPLY_SIZE):
+        for dy in range(SUPPLY_SIZE):
+            if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
+                fx.place(SUPPLY_ORIGIN[0] + dx, SUPPLY_ORIGIN[1] + dy, SHELL)
+
+    fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
+    fx.place(SUPPLY_INPUT[0], SUPPLY_INPUT[1], ITEM_INPUT)
+    for anchor in factories:
+        fx.place(anchor[0], anchor[1], GRAPHITE_PRESS)
+    fx.tick(1)
+
+
+def held(fx, anchor, item):
+    """Returns how many of one item a building holds."""
+    return fx.building(anchor[0], anchor[1])["items"].get(item, 0)
+
+
+def supply_one_per_tick(fx, ticks=SUPPLY_TICKS):
+    """Puts one coal in the port and ticks once, ``ticks`` times.
+
+    A belt feeding the port at 1 item/tick is the task's low-rate supply; resetting
+    the port to one item before each tick keeps the rate the same without letting
+    a backed-up port hide how the move was split.
+    """
+    for _ in range(ticks):
+        fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], items={COAL: 1})
+        fx.tick(1)
+
+
+def test_item_supply_two_factories(fx):
+    """The issue's low-rate supply scenario, kept as a fairness guard (task #17).
+
+    Both presses consume coal, and the port moves one coal per tick in total, so a
+    fair split cannot feed both in the same tick; it has to show up over the run.
+
+    Measured before the fix, this scenario is **not red**: the router hands every
+    move to the first press that still accepts, and a press that is full refuses,
+    so the first press fills up, the moves go to the second one, and both end at
+    10. Only a consumer that never fills would be starved, and no vanilla factory
+    consumes 1 item/tick. The assertion is kept because the task names it, but the
+    reproducible red of this task is the collection case below.
+    """
+    fx.reset(48, 48)
+    place_item_supply_structure(fx)
+    check("item_supply.two-formed", core_state(fx)["formed"], True)
+
+    supply_one_per_tick(fx)
+
+    a, b = held(fx, SUPPLY_PRESS_A, COAL), held(fx, SUPPLY_PRESS_B, COAL)
+    print(f"OBS item_supply.two a={a} b={b}")
+    check_true("item_supply.two-fed", a > 0 and b > 0)
+    check_true("item_supply.two-fair", abs(a - b) <= 2)
+
+
+def test_item_collect_two_factories(fx):
+    """A nearly full core collects from both presses in the same tick (task #17).
+
+    The core holds 198 graphite of its 200-per-kind limit, and each press holds
+    10. Two free slots must be split between the two presses: before the fix the
+    interior scan listed a 2x2 factory once per tile, so the first press in tile
+    order filled both slots and the second one gave nothing.
+    """
+    fx.reset(48, 48)
+    place_item_supply_structure(fx)
+    check("item_collect.two-formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], items={GRAPHITE: 10})
+    fx.set(SUPPLY_PRESS_B[0], SUPPLY_PRESS_B[1], items={GRAPHITE: 10})
+    fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], items={GRAPHITE: 198})
+    fx.tick(1)
+
+    a, b = held(fx, SUPPLY_PRESS_A, GRAPHITE), held(fx, SUPPLY_PRESS_B, GRAPHITE)
+    core = fx.building(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1])["items"].get(GRAPHITE, 0)
+    print(f"OBS item_collect.two a={a} b={b} core={core}")
+    check_true("item_collect.a-dropped", a < 10)
+    check_true("item_collect.b-dropped", b < 10)
+    # neither the router nor a full core may create or void an item
+    check("item_collect.conserved", a + b + core, 218)
+
+
+def test_item_supply_single_factory(fx):
+    """One press still takes the whole one-item-per-tick budget (task #17).
+
+    The single-target regression guard: with one consumer the move must stay at
+    the port's rate, fill the press and leave the item it cannot take in the port.
+    """
+    fx.reset(48, 48)
+    place_item_supply_structure(fx, factories=(SUPPLY_PRESS_A,))
+    check("item_supply.single-formed", core_state(fx)["formed"], True)
+
+    supply_one_per_tick(fx, ticks=30)
+
+    # the press fills at the port's rate and then refuses: the one item of the
+    # last tick stays in the port instead of vanishing or being forced in
+    check("item_supply.single-held", held(fx, SUPPLY_PRESS_A, COAL), 10)
+    check_true("item_supply.single-port-not-forced", port_state(fx, SUPPLY_INPUT)["itemsTotal"] <= 1)
+
+
+def test_item_supply_conservation(fx):
+    """Routing one item per tick neither creates nor voids items (task #17).
+
+    The two consumers are surge-smelters fed only copper: they need four more
+    ingredients and power, so they never craft and nothing is consumed. The 20
+    copper seeded in the port must still be exactly what the port and the two
+    factories hold after 60 ticks.
+    """
+    fx.reset(48, 48)
+    for dx in range(SUPPLY_SIZE):
+        for dy in range(SUPPLY_SIZE):
+            if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
+                fx.place(SUPPLY_ORIGIN[0] + dx, SUPPLY_ORIGIN[1] + dy, SHELL)
+
+    fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
+    fx.place(SUPPLY_INPUT[0], SUPPLY_INPUT[1], ITEM_INPUT)
+    fx.place(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], SURGE_SMELTER)
+    fx.place(SUPPLY_PRESS_B[0], SUPPLY_PRESS_B[1], SURGE_SMELTER)
+    fx.tick(1)
+    check("item_supply.conservation-formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_INPUT[0], SUPPLY_INPUT[1], items={"copper": 20})
+    fx.tick(60)
+
+    port = port_state(fx, SUPPLY_INPUT)["itemsTotal"]
+    a = held(fx, SUPPLY_PRESS_A, "copper")
+    b = held(fx, SUPPLY_PRESS_B, "copper")
+    print(f"OBS item_supply.conservation port={port} a={a} b={b}")
+    check("item_supply.conserved", port + a + b, 20)
 

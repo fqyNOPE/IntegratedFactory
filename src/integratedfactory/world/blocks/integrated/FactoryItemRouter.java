@@ -88,8 +88,17 @@ public class FactoryItemRouter{
         Seq<Building> factories = interior(core);
         if(factories.isEmpty()) return;
 
+        //the interior scan lists a multi-tile factory once per tile. Letting each
+        //tile entry collect would spend the core's last free slots of a kind on the
+        //first factory in tile order: a 2x2 factory would move two items in one
+        //tick while the factory behind it moved none. Each factory therefore
+        //collects once per tick, so the same remaining room reaches every factory
+        //that still holds the item.
+        ObjectSet<Building> seen = new ObjectSet<>();
+
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
+            if(!seen.add(factory)) continue;
             if(!(factory.block instanceof GenericCrafter crafter) || factory.items == null) continue;
 
             if(crafter.outputItems != null){
