@@ -144,7 +144,7 @@
 
 1. **派发准入与回报校验**：准入三条件、七项提示词、六字段校验、失败重试一次后中止、逐张自动派发、主会话只校验不重跑——已落入 `mindustry-implement` 的 SKILL 与批量编排参考。
 2. **证据可复现**：派发必须带构建/验证入口与基线 SHA；Evidence 固定 Before / After + 退出码。
-3. **反馈环**：现象 → 分诊 → issue → 复现 → 修复 → 回归 → 收敛，作为 `mindustry-project` 的一个参考文件，并在「按需加载」表登记。
+3. **反馈环**：现象 → 分诊 → issue → 复现 → 修复 → 回归 → 收敛——已落入 `mindustry-project/references/feedback-loop.md`，并在按需加载表登记。
 4. **先复现再写红**：进 `mindustry-bug-fix`，作为修复任务的开工闸门。
 5. **并发工作区检查**：进 `mindustry-domain` 的命令执行约定（开工/提交前查 `git status` 与 mtime）。
 6. **平台坑**（前缀名、容量语义、多格建筑去重、first-fit 饥饿、电力节点连线条件、绝缘墙、`tileChanges`、多液体 bar、headless/客户端类路径、探针前台、编码）单独成一篇平台经验，挂在 `mindustry-domain` 的按需加载表。
