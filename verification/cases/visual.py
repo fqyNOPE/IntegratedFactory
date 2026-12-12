@@ -80,6 +80,12 @@ PROBE_CHECKS = (
     "filter-ui-items-accounted",
     "filter-ui-liquids",
     "filter-ui-liquids-accounted",
+    # power-node auto-link to the core, placed through the real player path
+    "node-core-formed",
+    "node-autolink",
+    "node-autolink-back-link",
+    "node-autolink-neutral",
+    "node-autolink-settled",
 )
 
 _result = None

@@ -15,7 +15,7 @@ first, so cases do not observe world state left by an earlier case.
 ``all`` is the one command of the verification task. It runs every case (the
 headless modules plus the client probe), copies the probe's screenshots and the
 logs into ``verification/runs/<timestamp>/`` and writes ``report.md`` there:
-one row per acceptance criterion AC-1..AC-16 with the kind of evidence, the
+one row per acceptance criterion AC-1..AC-8 with the kind of evidence, the
 command, the result and the evidence path. The exit code is 0 only when every
 case passed and every AC row passed.
 
@@ -311,7 +311,7 @@ def _repeatability(rows, previous):
     name, report = previous
     earlier = report.get("criteria", {})
     if earlier == current:
-        return f"与上一次运行 `verification/runs/{name}/` 的 16 条 AC 结果完全一致（{len(current)} 条逐条相同）。"
+        return f"与上一次运行 `verification/runs/{name}/` 的 {len(current)} 条 AC 结果完全一致（{len(current)} 条逐条相同）。"
     differences = [
         f"{number}: 上次 {earlier.get(number, '缺失')} → 本次 {status}"
         for number, status in current.items()
