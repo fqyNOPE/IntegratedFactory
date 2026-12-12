@@ -1,0 +1,343 @@
+package integratedfactory.verification;
+
+import arc.*;
+import arc.backend.headless.*;
+import arc.util.*;
+import arc.util.serialization.*;
+import mindustry.*;
+import mindustry.content.*;
+import mindustry.core.*;
+import mindustry.core.GameState.*;
+import mindustry.game.*;
+import mindustry.gen.*;
+import mindustry.mod.*;
+import mindustry.net.*;
+import mindustry.ui.*;
+import mindustry.world.*;
+
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+
+/**
+ * Headless verification server for the Integrated Factory mod.
+ *
+ * <p>Boots the real Mindustry server runtime (Arc headless backend) with this
+ * mod loaded from {@code <cwd>/config/mods/}, then serves newline-delimited JSON
+ * commands on stdin and answers them on stdout. The Python fixture in
+ * {@code verification/lib/fixture.py} is the only client; one process serves
+ * every case of one fixture run, so cases do not start their own game process.
+ *
+ * <p>Commands: {@code blocks}, {@code reset}, {@code place}, {@code remove},
+ * {@code tick}, {@code read}, {@code set}, {@code config}, {@code quit}.
+ * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
+ * is prefixed with {@code @@READY@@ }.
+ */
+public class HeadlessServer implements ApplicationListener{
+    static final String READY_PREFIX = "@@READY@@ ";
+    static final String RESPONSE_PREFIX = "@@RSP@@ ";
+
+    static BufferedReader input;
+    static PrintStream output;
+    static boolean running = true;
+    static long totalTicks = 0;
+
+    public static void main(String[] args){
+        Log.useColors = false;
+        Vars.loadLogger();
+        try{
+            input = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+            output = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
+            new HeadlessApplication(new HeadlessServer(), throwable -> {
+                throwable.printStackTrace();
+                System.exit(1);
+            });
+        }catch(Throwable throwable){
+            throwable.printStackTrace();
+            System.exit(1);
+        }
+    }
+
+    @Override
+    public void init(){
+        try{
+            bootstrap();
+            emitReady();
+            serve();
+            System.exit(0);
+        }catch(Throwable throwable){
+            throwable.printStackTrace();
+            System.exit(1);
+        }
+    }
+
+    @Override
+    public void update(){
+        //ticks are driven synchronously by the "tick" command, not by the app loop
+    }
+
+    /** Boots content and mods; mirrors the order documented in mindustry-verify/references/headless.md. */
+    static void bootstrap(){
+        Core.settings.setDataDirectory(Core.files.local("config"));
+        Vars.loadLocales = false;
+        Vars.headless = true;
+
+        Vars.loadSettings();
+        Vars.init();
+        Vars.net = new Net(null);
+
+        UI.loadColors();
+        Fonts.loadContentIconsHeadless();
+
+        Vars.content.createBaseContent();
+        Vars.mods.loadScripts();
+        Vars.content.createModContent();
+        Vars.content.init();
+        Vars.mods.loadModPatches();
+
+        if(Vars.mods.hasContentErrors()){
+            throw new IllegalStateException("mod content loading reported errors");
+        }
+
+        //same order as the dedicated server: create the logic loop, then let mods register
+        //their listeners in Mod.init(); later tasks hook structure/power updates there
+        Vars.logic = new Logic();
+        Time.setDeltaProvider(() -> 1f);
+        Vars.mods.eachClass(Mod::init);
+    }
+
+    static void emitReady(){
+        Jval ready = Jval.newObject();
+        ready.put("modCount", modBlockCount());
+        ready.put("modBlocks", modBlockNames());
+        ready.put("totalBlocks", Vars.content.blocks().size);
+        ready.put("version", Version.buildString());
+        output.println(READY_PREFIX + ready);
+        output.flush();
+    }
+
+    static void serve(){
+        while(running){
+            String line;
+            try{
+                line = input.readLine();
+            }catch(IOException error){
+                break;
+            }
+            if(line == null) break;
+            line = line.trim();
+            if(line.isEmpty()) continue;
+            handle(line);
+            output.flush();
+        }
+    }
+
+    static void handle(String line){
+        JsonValue request;
+        try{
+            request = new JsonReader().parse(line);
+        }catch(Throwable error){
+            respondError(0, "malformed json: " + error.getMessage());
+            return;
+        }
+
+        long id = request.get("id") == null ? 0L : request.get("id").asLong();
+        String command = request.getString("cmd", "");
+        try{
+            Jval response = dispatch(command, request);
+            response.put("id", id);
+            response.put("ok", true);
+            output.println(RESPONSE_PREFIX + response);
+        }catch(Throwable error){
+            respondError(id, error.getClass().getSimpleName() + ": " + error.getMessage());
+        }
+    }
+
+    static void respondError(long id, String message){
+        Jval response = Jval.newObject();
+        response.put("id", id);
+        response.put("ok", false);
+        response.put("error", message);
+        output.println(RESPONSE_PREFIX + response);
+        output.flush();
+    }
+
+    static Jval dispatch(String command, JsonValue request){
+        switch(command){
+            case "blocks" -> {
+                Jval response = Jval.newObject();
+                response.put("modCount", modBlockCount());
+                response.put("modBlocks", modBlockNames());
+                response.put("totalBlocks", Vars.content.blocks().size);
+                return response;
+            }
+            case "reset" -> {
+                return reset(request);
+            }
+            case "place" -> {
+                return place(request);
+            }
+            case "remove" -> {
+                return remove(request);
+            }
+            case "tick" -> {
+                return tick(request);
+            }
+            case "read" -> {
+                return read(request);
+            }
+            case "set" -> {
+                return set(request);
+            }
+            case "config" -> {
+                return configure(request);
+            }
+            case "quit" -> {
+                running = false;
+                return Jval.newObject();
+            }
+            default -> throw new IllegalArgumentException("unknown command: " + command);
+        }
+    }
+
+    /** Replaces the world with a blank map and puts the state into play. */
+    static Jval reset(JsonValue request){
+        int width = request.getInt("width", 48);
+        int height = request.getInt("height", 48);
+        if(width <= 0 || height <= 0 || width > 1024 || height > 1024){
+            throw new IllegalArgumentException("invalid map size: " + width + "x" + height);
+        }
+
+        Vars.logic.reset();
+        Vars.world.resize(width, height);
+        Vars.world.beginMapLoad();
+        Vars.world.tiles.fill();
+        Vars.world.endMapLoad();
+
+        Vars.state.set(State.playing);
+        Vars.state.rules.canGameOver = false;
+        Vars.state.rules.waves = false;
+        Vars.state.rules.infiniteResources = true;
+        Vars.state.rules.limitMapArea = false;
+        Vars.state.rules.borderDarkness = false;
+        Time.setDeltaProvider(() -> 1f);
+
+        Jval response = Jval.newObject();
+        response.put("width", width);
+        response.put("height", height);
+        return response;
+    }
+
+    static Jval place(JsonValue request){
+        int x = request.getInt("x", -1);
+        int y = request.getInt("y", -1);
+        String name = request.getString("block", null);
+        if(name == null) throw new IllegalArgumentException("place needs a block name");
+        Block block = Vars.content.block(name);
+        if(block == null) throw new IllegalArgumentException("unknown block: " + name);
+
+        Tile tile = tile(x, y);
+        tile.setBlock(block, team(request.getString("team", "sharded")), request.getInt("rotation", 0));
+
+        Jval response = Jval.newObject();
+        response.put("block", block.name);
+        response.put("size", block.size);
+        if(tile.build != null){
+            response.put("centerX", tile.build.tile.x);
+            response.put("centerY", tile.build.tile.y);
+        }
+        return response;
+    }
+
+    static Jval remove(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        String previous = tile.block().name;
+        boolean hadBuilding = tile.build != null;
+        tile.remove();
+
+        Jval response = Jval.newObject();
+        response.put("previousBlock", previous);
+        response.put("hadBuilding", hadBuilding);
+        return response;
+    }
+
+    static Jval tick(JsonValue request){
+        int count = request.getInt("count", 1);
+        if(count < 0 || count > 100000){
+            throw new IllegalArgumentException("invalid tick count: " + count);
+        }
+        for(int i = 0; i < count; i++){
+            Vars.logic.update();
+        }
+        totalTicks += count;
+
+        Jval response = Jval.newObject();
+        response.put("ticks", count);
+        response.put("totalTicks", totalTicks);
+        return response;
+    }
+
+    static Jval read(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Jval response = Jval.newObject();
+        response.put("block", tile.block().name);
+        response.put("hasBuilding", tile.build != null);
+        if(tile.build != null){
+            response.put("centerX", tile.build.tile.x);
+            response.put("centerY", tile.build.tile.y);
+            JsonValue fieldsValue = request.get("fields");
+            String[] fields = fieldsValue == null ? new String[0] : fieldsValue.asStringArray();
+            response.put("building", BuildingState.read(tile.build, fields));
+        }
+        return response;
+    }
+
+    static Jval set(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Building build = tile.build;
+        if(build == null){
+            throw new IllegalArgumentException("no building at (" + tile.x + "," + tile.y + ")");
+        }
+        BuildingState.write(build, request);
+        return Jval.newObject();
+    }
+
+    static Jval configure(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Building build = tile.build;
+        if(build == null){
+            throw new IllegalArgumentException("no building at (" + tile.x + "," + tile.y + ")");
+        }
+        Object value = BuildingState.configValue(request);
+        build.configureAny(value);
+        return Jval.newObject();
+    }
+
+    static Tile tile(int x, int y){
+        Tile tile = Vars.world.tile(x, y);
+        if(tile == null) throw new IllegalArgumentException("tile out of bounds: (" + x + "," + y + ")");
+        return tile;
+    }
+
+    static Team team(String name){
+        for(Team team : Team.all){
+            if(team.name.equalsIgnoreCase(name)) return team;
+        }
+        throw new IllegalArgumentException("unknown team: " + name);
+    }
+
+    static int modBlockCount(){
+        int count = 0;
+        for(Block block : Vars.content.blocks()){
+            if(block.minfo.mod != null) count++;
+        }
+        return count;
+    }
+
+    static Jval modBlockNames(){
+        Jval names = Jval.newArray();
+        for(Block block : Vars.content.blocks()){
+            if(block.minfo.mod != null) names.add(block.name);
+        }
+        return names;
+    }
+}

@@ -2,6 +2,12 @@ apply plugin: "java"
 
 sourceSets.main.java.srcDirs = ["src"]
 
+// Headless verification harnesses under src/integratedfactory/verification are not part of the
+// mod JAR: verification/run.py compiles them against the server JAR, whose headless backend
+// (arc.backend.headless) is not on the mod compile classpath, and runs them from a separate
+// classpath. Keeping them out of the JAR also stops the mod loader from loading a second copy.
+sourceSets.main.java.exclude("integratedfactory/verification/**")
+
 ext{
     // Mindustry version to depend on.
     // Valid values:
