@@ -573,3 +573,63 @@ def test_liquid_core_third_liquid(fx):
     check_close("liquid_core_third_liquid.slag", liquid(core, SLAG), 500.0)
     check_close("liquid_core_third_liquid.ozone-kept", liquid(core, OZONE), 500.0)
     check_close("liquid_core_third_liquid.hydrogen-kept", liquid(core, HYDROGEN), 500.0)
+
+
+def core_liquid_bars(fx):
+    """Returns the core's hover-panel bar fields."""
+    return fx.building(
+        CORE_ANCHOR[0], CORE_ANCHOR[1], fields=("liquidBarLiquids", "liquidBarCount")
+    )["fields"]
+
+
+def test_liquid_bars_roles(fx):
+    """Role liquids keep a bar after the cache is cleared, in content order (task #16).
+
+    The structure has a water input port and an electrolyzer, so the roles are
+    water (consumed), ozone and hydrogen (produced). The order is the order of
+    ``content.liquids()`` in v160.8 (``Liquids.java``: water, ..., ozone,
+    hydrogen), not the order in which routing moved the liquids. Cutting the
+    power source, the water source and the factory's stock leaves a formed
+    structure with an empty cache; the three role bars must still be listed and
+    the count must not change.
+    """
+    fx.reset(48, 48)
+    place_and_scan(fx)
+    check("liquid_bars.formed", core_state(fx)["formed"], True)
+
+    fx.tick(180)
+    bars = core_liquid_bars(fx)
+    names = bars["liquidBarLiquids"]
+    check("liquid_bars.count-matches", bars["liquidBarCount"], len(names))
+    check("liquid_bars.roles", names, [WATER, OZONE, HYDROGEN])
+
+    # no water, no power and no factory stock: the cache can only stay empty
+    fx.remove(WATER_SOURCE[0], WATER_SOURCE[1])
+    fx.remove(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1])
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
+    fx.tick(1)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check("liquid_bars.cache-empty", core["liquids"], {})
+    cleared = core_liquid_bars(fx)
+    check("liquid_bars.cleared", cleared["liquidBarLiquids"], [WATER, OZONE, HYDROGEN])
+    check("liquid_bars.cleared-count", cleared["liquidBarCount"], len(names))
+
+
+def test_liquid_bars_stock_only(fx):
+    """A liquid only stored in the core gets a bar even with no role (task #16).
+
+    The bare structure has no factory and no filter, so slag has no role at all;
+    it can only appear because the fixture put it in the cache.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_bars.stock-only.formed", core_state(fx)["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={SLAG: 200})
+    fx.tick(1)
+
+    bars = core_liquid_bars(fx)
+    check("liquid_bars.stock-only-count", bars["liquidBarCount"], 1)
+    check("liquid_bars.stock-only", bars["liquidBarLiquids"], [SLAG])

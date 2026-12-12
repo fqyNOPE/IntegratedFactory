@@ -3,11 +3,16 @@ package integratedfactory.world.blocks.integrated;
 import arc.graphics.Color;
 import arc.graphics.g2d.Draw;
 import arc.graphics.g2d.Fill;
+import arc.scene.ui.layout.Table;
 import arc.struct.*;
 import mindustry.gen.Building;
 import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
+import mindustry.type.*;
+import mindustry.ui.Bar;
 import mindustry.world.Block;
+import mindustry.world.Tile;
+import mindustry.world.blocks.production.GenericCrafter;
 
 import static mindustry.Vars.*;
 
@@ -48,6 +53,16 @@ public class FactoryCore extends Block{
         outputsPower = true;
     }
 
+    @Override
+    public void setBars(){
+        super.setBars();
+
+        //the generic "liquid" bar follows liquids.current(), so it could only
+        //ever show one kind; the core holds up to 500 units of each kind and
+        //adds one bar per liquid in displayBars() instead (see FactoryCoreBuild)
+        removeBar("liquid");
+    }
+
     /**
      * The core building. Its structure state is recomputed on the first tick
      * after a tile change, using the same {@code world.tileChanges} hook as the
@@ -67,6 +82,14 @@ public class FactoryCore extends Block{
         public boolean powerMerged;
         /** The interior's powered buildings seen by the last scan, in tile order. */
         public Seq<Building> powerInside = new Seq<>();
+        /**
+         * Liquids the hover panel shows a bar for, in content id order: every
+         * liquid with a role in the structure plus every liquid the cache
+         * holds. {@link #updateLiquidBars()} rebuilds it every tick.
+         */
+        public Seq<Liquid> liquidBarLiquids = new Seq<>();
+        /** Size of {@link #liquidBarLiquids}; the probe asserts one health bar plus this many liquid bars. */
+        public int liquidBarCount;
 
         @Override
         public void updateTile(){
@@ -92,6 +115,74 @@ public class FactoryCore extends Block{
                     FactoryItemRouter.routeOutputs(this);
                 }
                 FactoryItemRouter.collectOutputs(this);
+            }
+
+            //the panel has to keep a bar for every role liquid even when the cache
+            //is empty, so the list is rebuilt from the structure every tick rather
+            //than derived from the cache; content order keeps the rows stable
+            updateLiquidBars();
+        }
+
+        /**
+         * Rebuilds {@link #liquidBarLiquids}. The roles come from the rectangle
+         * of the last scan: a liquid output port's filter, and the consumed and
+         * produced liquids of the interior factories. An input port has no
+         * filter of its own, so the liquids it carries become roles through the
+         * factory that consumes them. Liquids only stored in the cache are
+         * added on top, so a seeded or just-produced liquid still gets a bar.
+         */
+        public void updateLiquidBars(){
+            boolean[] wanted = new boolean[content.liquids().size];
+
+            if(formed && boundsWidth > 0 && boundsHeight > 0){
+                for(int x = boundsX; x < boundsX + boundsWidth; x++){
+                    for(int y = boundsY; y < boundsY + boundsHeight; y++){
+                        Tile tile = world.tile(x, y);
+                        if(tile != null && tile.build instanceof LiquidOutputPort.LiquidOutputPortBuild port
+                            && port.filter != null){
+                            wanted[port.filter.id] = true;
+                        }
+                    }
+                }
+
+                for(Building factory : FactoryItemRouter.interior(this)){
+                    if(factory.liquids == null) continue;
+                    for(Liquid liquid : content.liquids()){
+                        if(factory.block.consumesLiquid(liquid)) wanted[liquid.id] = true;
+                    }
+                    if(factory.block instanceof GenericCrafter crafter){
+                        if(crafter.outputLiquids != null){
+                            for(LiquidStack stack : crafter.outputLiquids) wanted[stack.liquid.id] = true;
+                        }else if(crafter.outputLiquid != null){
+                            wanted[crafter.outputLiquid.liquid.id] = true;
+                        }
+                    }
+                }
+            }
+
+            Seq<Liquid> bars = new Seq<>();
+            for(Liquid liquid : content.liquids()){
+                if(wanted[liquid.id] || liquids.get(liquid) > 0.001f){
+                    bars.add(liquid);
+                }
+            }
+            liquidBarLiquids = bars;
+            liquidBarCount = bars.size;
+        }
+
+        @Override
+        public void displayBars(Table table){
+            //health is the block's only registered bar; the liquid rows are built
+            //here because their set changes every tick with the structure's roles
+            super.displayBars(table);
+
+            for(int i = 0; i < liquidBarCount; i++){
+                Liquid liquid = liquidBarLiquids.get(i);
+                //each row is its own kind against the per-kind capacity, not the
+                //total cache against a single 500-unit pool
+                table.add(new Bar(() -> liquid.localizedName, liquid::barColor,
+                    () -> liquids.get(liquid) / FactoryCore.this.liquidCapacity)).growX();
+                table.row();
             }
         }
 

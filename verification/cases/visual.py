@@ -74,6 +74,17 @@ PROBE_CHECKS = (
     "filter-applied-liquid",
     "filter-cleared",
     "filter-reapplied",
+    # one hover-panel bar per liquid of the core plus the health bar; the block
+    # must no longer register the generic "liquid" bar
+    "core-bars-formed",
+    "core-bars-count-matches",
+    "core-bars-count",
+    "core-bars-contents",
+    "core-bars-no-generic-liquid",
+    "core-bars-health",
+    "core-bars-rows",
+    "core-bars-fractions",
+    "core-bars-not-total",
     "filter-panel-items",
     "filter-panel-liquids",
     "filter-ui-items",

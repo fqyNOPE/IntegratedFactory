@@ -1,23 +1,29 @@
 package integratedfactory.clientprobe;
 
 import arc.*;
+import arc.func.Floatp;
 import arc.scene.*;
 import arc.scene.ui.*;
 import arc.scene.ui.layout.*;
+import arc.struct.OrderedMap;
 import arc.struct.Seq;
 import arc.util.*;
 import integratedfactory.world.blocks.integrated.*;
 import mindustry.ClientLauncher;
 import mindustry.Vars;
 import mindustry.content.*;
+import mindustry.ctype.MappableContent;
 import mindustry.ctype.UnlockableContent;
 import mindustry.game.EventType.Trigger;
 import mindustry.game.*;
 import mindustry.gen.Building;
 import mindustry.type.*;
+import mindustry.ui.Bar;
 import mindustry.ui.fragments.BlockConfigFragment;
 import mindustry.world.*;
 import mindustry.world.blocks.ConstructBlock;
+
+import java.lang.reflect.Field;
 
 /**
  * Client-side probe for the visual behaviour of an integrated factory.
@@ -97,6 +103,10 @@ public final class VisualProbe{
     private static final int TICK_DUAL_RECOVERED = 90;
     private static final int TICK_NODE_PLACE = 110;
     private static final int TICK_NODE_SETTLED = 130;
+    // the dynamic liquid bars of the hover panel are seeded between the two, so
+    // the core has one tick to rebuild its list before the probe counts the rows
+    private static final int TICK_BARS_SEED = 120;
+    private static final int TICK_BARS_CHECK = 122;
     private static final int TICK_FIRST_SCREENSHOT = 140;
     private static final int TICK_CONFIGURE = 160;
     private static final int TICK_SECOND_SCREENSHOT = 220;
@@ -267,6 +277,10 @@ public final class VisualProbe{
             checkNodeScene();
         }else if(tick == TICK_NODE_SETTLED){
             checkNodeSettled();
+        }else if(tick == TICK_BARS_SEED){
+            seedLiquidBars();
+        }else if(tick == TICK_BARS_CHECK){
+            checkLiquidBars();
         }else if(tick == TICK_FIRST_SCREENSHOT){
             checkCoreStates();
             checkFiltersCleared();
@@ -390,6 +404,118 @@ public final class VisualProbe{
     /** The core of the power-node scene. */
     private static FactoryCore.FactoryCoreBuild nodeCore(){
         return buildAt(NODE_STRUCTURE_X, NODE_STRUCTURE_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-node");
+    }
+
+    /**
+     * Seeds two liquids of different amounts into the formed core. Unequal
+     * amounts are the point: each bar has to show its own kind against the
+     * per-kind capacity, which differs from the total against that capacity.
+     */
+    private static void seedLiquidBars(){
+        FactoryCore.FactoryCoreBuild core = core(0);
+        require(core.formed, "core-bars-formed", core.formed);
+        core.liquids.set(Liquids.ozone, 300f);
+        core.liquids.set(Liquids.hydrogen, 100f);
+    }
+
+    /**
+     * The hover panel adds one bar per liquid in {@code liquidBarLiquids} on top
+     * of the block's health bar. The probe counts the rows, reads every per-kind
+     * ratio and checks that the block no longer registers the generic
+     * {@code "liquid"} bar that would follow {@code liquids.current()}.
+     */
+    private static void checkLiquidBars(){
+        FactoryCore.FactoryCoreBuild core = core(0);
+        Seq<Liquid> liquids = core.liquidBarLiquids;
+
+        require(core.liquidBarCount == liquids.size, "core-bars-count-matches",
+            "count=" + core.liquidBarCount + " size=" + liquids.size);
+        //water is a role through the interior multi-press, ozone and hydrogen
+        //are stored kinds; content order puts water first
+        require(core.liquidBarCount == 3, "core-bars-count", core.liquidBarCount);
+        require(liquids.contains(Liquids.water) && liquids.contains(Liquids.ozone)
+            && liquids.contains(Liquids.hydrogen), "core-bars-contents", names(liquids));
+
+        Seq<String> keys = barKeys(core.block);
+        require(!keys.contains("liquid"), "core-bars-no-generic-liquid", keys);
+        require(keys.contains("health"), "core-bars-health", keys);
+
+        Table table = new Table();
+        core.displayBars(table);
+        Seq<Bar> bars = bars(table);
+        require(bars.size == core.liquidBarCount + 1, "core-bars-rows",
+            "bars=" + bars.size + " expected=" + (core.liquidBarCount + 1));
+
+        float total = 0f;
+        for(Liquid liquid : liquids) total += core.liquids.get(liquid);
+
+        float worst = 0f;
+        for(int i = 0; i < liquids.size; i++){
+            Liquid liquid = liquids.get(i);
+            float expected = core.liquids.get(liquid) / core.block.liquidCapacity;
+            worst = Math.max(worst, Math.abs(fraction(bars.get(i + 1)) - expected));
+        }
+        require(worst < 0.0001f, "core-bars-fractions", "worst-delta=" + worst);
+
+        //unequal kinds: no per-kind bar can be showing the total ratio instead
+        float totalRatio = total / core.block.liquidCapacity;
+        float largestGap = 0f;
+        for(int i = 0; i < liquids.size; i++){
+            largestGap = Math.max(largestGap, Math.abs(fraction(bars.get(i + 1)) - totalRatio));
+        }
+        require(largestGap > 0.05f, "core-bars-not-total",
+            "largest-gap=" + largestGap + " total=" + totalRatio);
+    }
+
+    /** The block's registered bar keys, read from the protected map so the key name itself is observable. */
+    private static Seq<String> barKeys(Block block){
+        try{
+            Field field = Block.class.getDeclaredField("barMap");
+            field.setAccessible(true);
+            OrderedMap<?, ?> map = (OrderedMap<?, ?>)field.get(block);
+            Seq<String> keys = new Seq<>();
+            for(Object key : map.orderedKeys()){
+                keys.add(String.valueOf(key));
+            }
+            return keys;
+        }catch(ReflectiveOperationException error){
+            throw new AssertionError("cannot read barMap actual=" + error);
+        }
+    }
+
+    /** The bars of a table and its nested groups, in insertion order. */
+    private static Seq<Bar> bars(Element element){
+        Seq<Bar> out = new Seq<>();
+        collectBars(element, out);
+        return out;
+    }
+
+    private static void collectBars(Element element, Seq<Bar> out){
+        if(element instanceof Bar bar) out.add(bar);
+        if(element instanceof Group group){
+            for(Element child : group.getChildren()){
+                collectBars(child, out);
+            }
+        }
+    }
+
+    /** The ratio a bar draws; the panel asserts per-liquid ratios through it. */
+    private static float fraction(Bar bar){
+        try{
+            Field field = Bar.class.getDeclaredField("fraction");
+            field.setAccessible(true);
+            return ((Floatp)field.get(bar)).get();
+        }catch(ReflectiveOperationException error){
+            throw new AssertionError("cannot read Bar.fraction actual=" + error);
+        }
+    }
+
+    private static Seq<String> names(Seq<? extends MappableContent> contents){
+        Seq<String> out = new Seq<>();
+        for(MappableContent content : contents){
+            out.add(content.name);
+        }
+        return out;
     }
 
     /**
