@@ -1,5 +1,6 @@
 package integratedfactory.world.blocks.integrated;
 
+import arc.struct.*;
 import mindustry.gen.Building;
 import mindustry.world.Block;
 
@@ -44,6 +45,10 @@ public class FactoryCore extends Block{
         public int boundsX, boundsY, boundsWidth, boundsHeight;
         /** {@code world.tileChanges} of the last scan; -2 forces a scan on the next tick. */
         public int lastChange = -2;
+        /** Whether the last scan merged the interior's powered buildings into this graph. */
+        public boolean powerMerged;
+        /** The interior's powered buildings seen by the last scan, in tile order. */
+        public Seq<Building> powerInside = new Seq<>();
 
         @Override
         public void updateTile(){
@@ -53,16 +58,43 @@ public class FactoryCore extends Block{
             }
         }
 
-        /** Rescans the structure and stores the result for display and later tasks. */
+        /** Rescans the structure and merges or splits the power graph when its connection set changed. */
         public void scanStructure(){
             FactoryStructure.Result result = FactoryStructure.scan(this);
+            Seq<Building> inside = result.formed
+                ? FactoryPower.inside(this, result.x, result.y, result.width, result.height)
+                : new Seq<>();
+
+            boolean changed = result.formed != formed || !FactoryPower.sameSet(inside, powerInside);
+
+            //split with the previous connection set, which is still visible before the
+            //fields below change; the reflow afterwards rebuilds from the new set
+            if(changed && powerMerged){
+                FactoryPower.detach(this);
+            }
+
             formed = result.formed;
             failReason = result.reason;
             boundsX = result.x;
             boundsY = result.y;
             boundsWidth = result.width;
             boundsHeight = result.height;
-            //later tasks update the power graph and clear the routing caches here on a state change
+            powerMerged = result.formed;
+            powerInside = inside;
+
+            if(changed){
+                FactoryPower.reflow(this);
+            }
+        }
+
+        @Override
+        public Seq<Building> getPowerConnections(Seq<Building> out){
+            super.getPowerConnections(out);
+            //factories inside the structure do not touch the core, so add them explicitly
+            if(powerMerged){
+                FactoryPower.addInside(out, this, boundsX, boundsY, boundsWidth, boundsHeight);
+            }
+            return out;
         }
     }
 }
