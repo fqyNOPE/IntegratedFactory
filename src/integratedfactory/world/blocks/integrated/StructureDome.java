@@ -136,10 +136,33 @@ public final class StructureDome{
         drawGrid(innerLeft, innerBottom, innerRight, innerTop, color, dim);
         drawFrame(left, bottom, right, top, innerLeft, innerBottom, innerRight, innerTop, color, dim);
         drawEnergy(innerLeft, innerBottom, innerRight, innerTop, color, dim);
+        if(core.satelliteAge > 0f) satellite(core, (left + right) / 2f, (bottom + top) / 2f);
 
         //the state bar and every later block assume the z and colour they left behind
         Draw.z(previousZ);
         Draw.reset();
+    }
+
+    // PROTOTYPE / 一次性. The ground shadow follows the flight across the roof.
+    private static void satellite(FactoryCore.FactoryCoreBuild core, float cx, float cy){
+        float t = Mathf.clamp(core.satelliteAge / 72f);
+        float p = t * t * (3f - 2f * t);
+        float x = core.x + (cx - core.x) * p, ground = core.y + (cy - core.y) * p;
+        float lift = 18f * Mathf.sin(t * Mathf.pi) + 1.6f * Mathf.sin((core.satelliteAge - 72f) / 15f) * p;
+        float y = ground + lift, size = 0.25f + 0.75f * Mathf.clamp(t * 3f);
+        Draw.z(Layer.power + 2f);
+        Draw.color(Color.black, 0.38f);
+        Fill.circle(x, ground - 5f * p, 5f * size);
+        Draw.color(Pal.accent);
+        if(t < 1f){
+            Lines.stroke(1.6f * (1f - t));
+            Lines.circle(core.x, core.y, 3f + 14f * t);
+            Lines.line(x, y, x - 11f * (1f - t), y - 15f * (1f - t));
+            Lines.stroke(1f);
+        }
+        Fill.circle(x, y - 5f * size, size * (1.1f + 2f * (1f - t)));
+        Draw.color();
+        Draw.rect(arc.Core.atlas.find("integrated-factory-satellite"), x, y, 20f * size, 12.5f * size, -18f * (1f - t));
     }
 
     // -- geometry ---------------------------------------------------------

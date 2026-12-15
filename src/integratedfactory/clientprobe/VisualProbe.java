@@ -208,12 +208,44 @@ public final class VisualProbe{
             if(!running || finished) return;
             try{
                 if(!Vars.state.isPlaying()) throw new AssertionError("playing actual=" + Vars.state.getState());
+                if(Boolean.getBoolean("prototype.satellite")){
+                    satellitePreview(++tick % 240);
+                    return;
+                }
                 if(++tick > TICK_TIMEOUT) throw new AssertionError("scenario timeout tick=" + tick);
                 updateScenario();
             }catch(Throwable error){
                 fail(error);
             }
         });
+    }
+
+    // PROTOTYPE / 一次性. Toggle the actual sandbox source once per cycle.
+    private static int initialUnits;
+    private static void satellitePreview(int frame){
+        FactoryCore.FactoryCoreBuild core = (FactoryCore.FactoryCoreBuild)Vars.world.tile(DOME_X, DOME_Y).build;
+        Core.camera.position.set(core.x + 60f, core.y + 60f);
+        Vars.renderer.setScale(4f);
+        Tile source = Vars.world.tile(DOME_X - 1, DOME_Y);
+        if(frame == 1) source.remove();
+        if(frame == 30){
+            require(core.formed && core.satelliteAge == 0f, "satellite-off", core.satelliteAge);
+            if(tick == 30) initialUnits = Groups.unit.size();
+            require(Core.atlas.find("integrated-factory-satellite").found(), "satellite-sprite", true);
+        }
+        if(frame == 48) source.setBlock(Blocks.powerSource, Team.sharded);
+        if(frame == 80 || frame == 160 || frame == 220){
+            require(frame == 80 ? core.satelliteAge > 0f && core.satelliteAge < 72f : core.satelliteAge >= 72f,
+                "satellite-phase", core.satelliteAge);
+            require(initialUnits == Groups.unit.size(), "satellite-units", Groups.unit.size());
+        }
+        if(frame == 30 || frame == 80 || frame == 160 || frame == 220){
+            Log.info("SAT frame=@ power=@ age=@ units=@", frame, StructureDome.powerFraction(core), core.satelliteAge, Groups.unit.size());
+        }
+        if(Boolean.getBoolean(SCREENSHOT_PROPERTY)){
+            if(tick >= 36 && tick <= 234 && tick % 6 == 0) screenshot("sat-" + tick);
+            if(tick == 465) Core.app.exit();
+        }
     }
 
     // -- scene ------------------------------------------------------------

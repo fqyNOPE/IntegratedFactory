@@ -124,6 +124,7 @@ public class FactoryCore extends Block{
          * own ticks. Runtime only: not saved, not synced.
          */
         public long fxTick;
+        public transient float satelliteAge;
 
         @Override
         public void updateTile(){
@@ -135,6 +136,9 @@ public class FactoryCore extends Block{
                 scanStructure();
             }
 
+            if(!mindustry.Vars.headless){
+                satelliteAge = formed && StructureDome.powerFraction(this) > 0.001f ? satelliteAge + arc.util.Time.delta : 0f;
+            }
             //an unformed structure neither takes nor hands over anything, and nothing is
             //cached, so the first tick after it forms already routes
             if(formed){
