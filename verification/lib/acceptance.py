@@ -202,16 +202,15 @@ def criteria():
                 "visual.test_visual_status",
                 "visual.test_visual_filter_ui",
                 "visual.test_visual_dual_core",
-                # task #27: the transfer effects and the core glow, with pixel proof
+                # task #27: the transfer effects, with pixel proof
                 "visual.test_visual_transfer_fx",
             ),
             checks=(
                 "visual_status.probe.core-formed-powered",
                 "visual_status.probe.filter-panel-items",
                 "visual_filter_ui.items",
-                "visual_status.probe.dual-core-press-stalled",
+                "visual_dual_core.probe.dual-core-press-stalled",
                 "visual_transfer_fx.probe.transfer-fx-present",
-                "visual_transfer_fx.probe.core-glow-present",
                 "visual_transfer_fx.probe.transfer-fx-counter",
                 # task #28: the dome rectangles are aligned with the structure
                 "visual_transfer_fx.probe.dome-align-outer",

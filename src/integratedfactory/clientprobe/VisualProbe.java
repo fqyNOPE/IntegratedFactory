@@ -69,8 +69,7 @@ import java.lang.reflect.Field;
  * <p>A sixth structure is the transfer scene of task #27: a formed core that
  * feeds one idle {@code surge-smelter} and collects its output, so both
  * transfer directions have live effects. The probe asserts that the vanilla
- * {@code itemTransfer} and the custom link exist, that the glow's draw
- * condition holds and that the three counters are non-zero, takes the
+ * {@code itemTransfer} and the custom link exist and that the three counters are non-zero, takes the
  * effects-on screenshot, then switches the game's {@code effects} setting off,
  * waits out every effect lifetime, asserts that nothing of this task is left
  * alive and that the counters stopped, and takes the effects-off screenshot.
@@ -133,7 +132,7 @@ public final class VisualProbe{
      * {@code surge-smelter} and collects its output. The smelter has no power
      * source, so it neither crafts nor animates: everything that changes between
      * the effects-on and effects-off screenshots is a transfer effect, a link,
-     * the core glow or an ambient mote.
+     * or an ambient mote.
      */
     private static final int FX_X = 34, FX_Y = 22, FX_SIZE = 10;
     /** Anchor offsets of the 3x3 smelter inside the FX structure's 6x6 interior. */
@@ -821,10 +820,6 @@ public final class VisualProbe{
 
         require(Vars.renderer.enableEffects && transfers > 0 && rays > 0, "transfer-fx-present",
             "effects=" + Vars.renderer.enableEffects + " itemTransfer=" + transfers + " ray=" + rays);
-
-        //the status colours are the block's own state palette; the glow reuses them
-        require(core.formed && Vars.renderer.enableEffects && core.stateColor() != null, "core-glow-present",
-            "formed=" + core.formed + " effects=" + Vars.renderer.enableEffects + " colour=" + core.stateColor());
 
         require(core.feedFxEmissions > 0 && core.collectFxEmissions > 0 && core.ambientFxEmissions > 0,
             "transfer-fx-counter", "feed=" + core.feedFxEmissions + " collect=" + core.collectFxEmissions

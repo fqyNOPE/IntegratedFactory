@@ -356,60 +356,16 @@ def test_liquid_feed_rate_cap(fx):
     check_close("liquid_feed_rate.core-kept", core, 3.0)
 
 
-def test_liquid_output_multi(fx):
-    """An unconfigured output port takes nothing; a filter takes only its liquid (task #26).
-
-    The core holds ozone and hydrogen. With no filter the port must stay empty even
-    after the two liquids have been sitting in the cache for several ticks. Setting
-    the ozone filter then moves ozone at five units per tick and leaves hydrogen in
-    the core.
-    """
-    fx.reset(48, 48)
-    place_bare(fx)
-    check("liquid_output_multi.formed", core_state(fx)["formed"], True)
-
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
-    fx.tick(5)
-
-    out = port_state(fx, OUTPUT)
-    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check_close("liquid_output_multi.empty-filter-ozone", liquid(out, OZONE), 0.0)
-    check_close("liquid_output_multi.empty-filter-hydrogen", liquid(out, HYDROGEN), 0.0)
-    check_close("liquid_output_multi.core-kept", liquid(core, OZONE) + liquid(core, HYDROGEN), 500.0)
-
-    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
-    fx.tick(5)
-
-    out = port_state(fx, OUTPUT)
-    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check_close("liquid_output_multi.ozone-rate", liquid(out, OZONE), 25.0, tolerance=0.05)
-    check_close("liquid_output_multi.hydrogen-kept", liquid(out, HYDROGEN), 0.0)
-    check_close("liquid_output_multi.hydrogen-core", liquid(core, HYDROGEN), 250.0)
-
-
-def test_liquid_output_multi_conservation(fx):
-    """An empty filter moves nothing and thus neither creates nor voids liquid."""
-    fx.reset(48, 48)
-    place_bare(fx)
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
-    fx.tick(10)
-
-    out = port_state(fx, OUTPUT)
-    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check_close("liquid_output_multi.conserved-port", liquid(out, OZONE) + liquid(out, HYDROGEN), 0.0)
-    total = liquid(core, OZONE) + liquid(core, HYDROGEN) + liquid(out, OZONE) + liquid(out, HYDROGEN)
-    check_close("liquid_output_multi.conserved", total, 500.0, tolerance=0.05)
-
-
 def test_liquid_output_empty_filter(fx):
     """AC-7: an unconfigured liquid output port takes nothing; a filter fills its 50."""
     fx.reset(48, 48)
     place_bare(fx)
     check("liquid_output_empty.formed", core_state(fx)["formed"], True)
 
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 400})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 400, HYDROGEN: 100})
     fx.tick(60)
 
+    check_close("liquid_output_empty.empty-filter-hydrogen", liquid(port_state(fx, OUTPUT), HYDROGEN), 0.0)
     check_close("liquid_output_empty.empty-filter-port", liquid(port_state(fx, OUTPUT), OZONE), 0.0)
     check_close(
         "liquid_output_empty.empty-filter-core",
@@ -419,8 +375,11 @@ def test_liquid_output_empty_filter(fx):
 
     # five units per tick, so the port's 50-per-kind capacity fills in ten ticks
     fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
-    fx.tick(10)
-
+    fx.tick(5)
+    check_close("liquid_output_empty.rate", liquid(port_state(fx, OUTPUT), OZONE), 25.0)
+    fx.tick(5)
+    check_close("liquid_output_empty.whitelist", liquid(port_state(fx, OUTPUT), HYDROGEN), 0.0)
+    check_close("liquid_output_empty.hydrogen-kept", liquid(fx.building(*CORE_ANCHOR), HYDROGEN), 100.0)
     check_close(
         "liquid_output_empty.filtered-port",
         liquid(port_state(fx, OUTPUT), OZONE),

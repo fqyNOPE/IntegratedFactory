@@ -179,34 +179,6 @@ def test_interior_shell_fails(fx):
     check("structure.interior-shell.bounds", bounds(state), (4, 4, 8, 8))
 
 
-def test_second_core_fails_then_recovers(fx):
-    """Two cores fail together; removing the extra one restores the structure."""
-    fx.reset(48, 48)
-    place_frame(fx, 4, 4, 8, 8)
-    first = (4, 7)
-    fx.place(first[0], first[1], CORE)
-    fx.tick(1)
-    check("structure.second-core.formed-before", core_state(fx, first)["formed"], True)
-
-    # the second core sits in the interior, touching the first core's band column
-    second = (6, 7)
-    fx.place(second[0], second[1], CORE)
-    fx.tick(1)
-    first_state = core_state(fx, first)
-    second_state = core_state(fx, second)
-    check("structure.second-core.first-formed", first_state["formed"], False)
-    check("structure.second-core.first-reason", first_state["failReason"], MULTIPLE_CORES)
-    check("structure.second-core.second-formed", second_state["formed"], False)
-    check("structure.second-core.second-reason", second_state["failReason"], MULTIPLE_CORES)
-
-    fx.remove(second[0], second[1])
-    fx.tick(1)
-    recovered = core_state(fx, first)
-    check("structure.second-core.recovered", recovered["formed"], True)
-    check("structure.second-core.recovered-reason", recovered["failReason"], NONE)
-    check("structure.second-core.recovered-bounds", bounds(recovered), (4, 4, 8, 8))
-
-
 def test_second_core_stalls_factory(fx):
     """AC-16: a second core stops the interior factory; removing it restores both.
 
@@ -250,7 +222,9 @@ def test_second_core_stalls_factory(fx):
     fx.remove(second[0], second[1])
     fx.tick(1)
     check("structure.second-core-stall.recovered", core_state(fx, first)["formed"], True)
-    check("structure.second-core-stall.recovered-reason", core_state(fx, first)["failReason"], NONE)
+    recovered = core_state(fx, first)
+    check("structure.second-core-stall.recovered-reason", recovered["failReason"], NONE)
+    check("structure.second-core-stall.recovered-bounds", bounds(recovered), (4, 4, 10, 10))
 
     fx.tick(5)
     check("structure.second-core-stall.press-rejoined",
