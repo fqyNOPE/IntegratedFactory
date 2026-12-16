@@ -85,14 +85,11 @@ public class FactoryCore extends Block{
         public boolean powerMerged;
         /** The interior's powered buildings seen by the last scan, in tile order. */
         public Seq<Building> powerInside = new Seq<>();
-        /**
-         * Liquids the hover panel shows a bar for, in content id order: every
-         * liquid with a role in the structure plus every liquid the cache
-         * holds. {@link #updateLiquidBars()} rebuilds it every tick.
-         */
-        public Seq<Liquid> liquidBarLiquids = new Seq<>();
-        /** Size of {@link #liquidBarLiquids}; the probe asserts one health bar plus this many liquid bars. */
-        public int liquidBarCount;
+        //Allocated only when a client opens the panel. Rows capture the liquid,
+        //so the next panel can reuse this scratch space without changing them.
+        private boolean[] liquidRoles;
+        /** Runtime probe counter, independent of logistics and serialization. */
+        public transient int barRebuilds;
         /**
          * Visual-only counters of the effects this core emitted, one per
          * transfer direction plus the ambient motes. They exist for the
@@ -165,11 +162,6 @@ public class FactoryCore extends Block{
                 FactoryLiquidRouter.routeOutputs(this);
             }
 
-            //the panel has to keep a bar for every role liquid even when the cache
-            //is empty, so the list is rebuilt from the structure every tick rather
-            //than derived from the cache; content order keeps the rows stable
-            updateLiquidBars();
-
             //only a formed core has anything to show; the interval is counted in
             //the core's own ticks and TransferFx.ambient drops the mote while the
             //effects setting is off
@@ -178,16 +170,19 @@ public class FactoryCore extends Block{
             }
         }
 
-        /**
-         * Rebuilds {@link #liquidBarLiquids}. The roles come from the rectangle
-         * of the last scan: a liquid output port's filter, and the consumed and
-         * produced liquids of the interior factories. An input port has no
-         * filter of its own, so the liquids it carries become roles through the
-         * factory that consumes them. Liquids only stored in the cache are
-         * added on top, so a seeded or just-produced liquid still gets a bar.
-         */
-        public void updateLiquidBars(){
-            boolean[] wanted = new boolean[content.liquids().size];
+        @Override
+        public void displayBars(Table table){
+            if(headless) return;
+            super.displayBars(table);
+
+            //Building.display builds a fresh table on hover. Read roles here so
+            //filter changes and empty role liquids are visible on reopening.
+            barRebuilds++;
+            if(liquidRoles == null || liquidRoles.length != content.liquids().size){
+                liquidRoles = new boolean[content.liquids().size];
+            }else{
+                java.util.Arrays.fill(liquidRoles, false);
+            }
 
             if(formed && boundsWidth > 0 && boundsHeight > 0){
                 for(int x = boundsX; x < boundsX + boundsWidth; x++){
@@ -195,7 +190,7 @@ public class FactoryCore extends Block{
                         Tile tile = world.tile(x, y);
                         if(tile != null && tile.build instanceof LiquidOutputPort.LiquidOutputPortBuild port
                             && port.filter != null){
-                            wanted[port.filter.id] = true;
+                            liquidRoles[port.filter.id] = true;
                         }
                     }
                 }
@@ -203,36 +198,21 @@ public class FactoryCore extends Block{
                 for(Building factory : FactoryItemRouter.interior(this)){
                     if(factory.liquids == null) continue;
                     for(Liquid liquid : content.liquids()){
-                        if(factory.block.consumesLiquid(liquid)) wanted[liquid.id] = true;
+                        if(factory.block.consumesLiquid(liquid)) liquidRoles[liquid.id] = true;
                     }
                     if(factory.block instanceof GenericCrafter crafter){
                         if(crafter.outputLiquids != null){
-                            for(LiquidStack stack : crafter.outputLiquids) wanted[stack.liquid.id] = true;
+                            for(LiquidStack stack : crafter.outputLiquids) liquidRoles[stack.liquid.id] = true;
                         }else if(crafter.outputLiquid != null){
-                            wanted[crafter.outputLiquid.liquid.id] = true;
+                            liquidRoles[crafter.outputLiquid.liquid.id] = true;
                         }
                     }
                 }
             }
 
-            Seq<Liquid> bars = new Seq<>();
+            //Content order also deduplicates roles shared by factories and ports.
             for(Liquid liquid : content.liquids()){
-                if(wanted[liquid.id] || liquids.get(liquid) > 0.001f){
-                    bars.add(liquid);
-                }
-            }
-            liquidBarLiquids = bars;
-            liquidBarCount = bars.size;
-        }
-
-        @Override
-        public void displayBars(Table table){
-            //health is the block's only registered bar; the liquid rows are built
-            //here because their set changes every tick with the structure's roles
-            super.displayBars(table);
-
-            for(int i = 0; i < liquidBarCount; i++){
-                Liquid liquid = liquidBarLiquids.get(i);
+                if(!liquidRoles[liquid.id] && liquids.get(liquid) <= 0.001f) continue;
                 //each row is its own kind against the per-kind capacity, not the
                 //total cache against a single 500-unit pool
                 table.add(new Bar(() -> liquid.localizedName, liquid::barColor,

@@ -12,7 +12,6 @@ import integratedfactory.world.blocks.integrated.*;
 import mindustry.ClientLauncher;
 import mindustry.Vars;
 import mindustry.content.*;
-import mindustry.ctype.MappableContent;
 import mindustry.ctype.UnlockableContent;
 import mindustry.game.EventType.Trigger;
 import mindustry.game.*;
@@ -165,7 +164,12 @@ public final class VisualProbe{
     private static final int TICK_FX_ON = 290;
     private static final int TICK_FX_OFF = 300;
     private static final int TICK_FX_OFF_CLEAN = 420;
-    private static final int TICK_FINISH = 440;
+    private static final int TICK_BAR_SETUP = 440;
+    private static final int TICK_BAR_START = TICK_BAR_SETUP + 60;
+    private static final int TICK_BAR_END = TICK_BAR_START + 600;
+    private static long startTick;
+    private static Bar slagBar;
+    private static int rebuilds;
     private static final int TICK_TIMEOUT = 1800;
     /** Accepted difference between a dome edge and the structure's own geometry, in pixels. */
     private static final float GEOMETRY_TOLERANCE = 0.01f;
@@ -443,7 +447,67 @@ public final class VisualProbe{
         }else if(tick == TICK_FX_OFF_CLEAN){
             checkEffectsOff();
             screenshot("visual-transfer-fx-off");
-        }else if(tick == TICK_FINISH){
+        }else if(tick == TICK_BAR_SETUP){
+            Tile tile = Vars.world.tile(DOME_X + 4, DOME_Y);
+            tile.setBlock(requireBlock("integrated-factory-liquid-output-port"), Team.sharded);
+            tile.build.configureAny(Liquids.ozone);
+            domeCore().liquids.set(Liquids.slag, 200f);
+        }else if(tick == TICK_BAR_START){
+            var core = domeCore();
+            slagBar = checkPanel(core, "stable", Liquids.water, Liquids.slag, Liquids.ozone).get(2);
+            startTick = core.fxTick;
+            rebuilds = core.barRebuilds;
+        }else if(tick == TICK_BAR_END){
+            var core = domeCore();
+            require(core.formed && core.fxTick - startTick == 600 && core.barRebuilds == rebuilds,
+                "bars-stable", "ticks=" + (core.fxTick - startTick) + " rebuilds=" + (core.barRebuilds - rebuilds));
+            core.liquids.set(Liquids.slag, 100f);
+            require(Math.abs(fraction(slagBar) - 0.2f) < 0.0001f, "bars-live", fraction(slagBar));
+            slagBar = null;
+            Vars.world.tile(DOME_X + 4, DOME_Y).build.configureAny(Liquids.oil);
+        }else if(tick > TICK_BAR_END){
+            checkBarChanges(tick - TICK_BAR_END);
+        }
+    }
+
+    private static void checkBarChanges(int step){
+        var core = domeCore();
+        Tile port = Vars.world.tile(DOME_X + 4, DOME_Y);
+        Tile press = Vars.world.tile(DOME_X + DOME_FACTORY_X, DOME_Y + DOME_FACTORY_Y);
+        Tile factory = Vars.world.tile(DOME_X + 3, DOME_Y + 3);
+        Tile corner = Vars.world.tile(DOME_X + DOME_SIZE - 1, DOME_Y + DOME_SIZE - 1);
+        if(step == 1){
+            checkPanel(core, "filter", Liquids.water, Liquids.slag, Liquids.oil);
+            factory.setBlock(Blocks.electrolyzer, Team.sharded);
+        }else if(step == 2){
+            checkPanel(core, "added", Liquids.water, Liquids.slag, Liquids.oil, Liquids.ozone, Liquids.hydrogen);
+            port.build.configureAny(null);
+            core.liquids.set(Liquids.slag, 0f);
+            core.liquids.set(Liquids.ozone, 10f);
+        }else if(step == 3){
+            checkPanel(core, "roles", Liquids.water, Liquids.ozone, Liquids.hydrogen);
+            core.liquids.clear();
+        }else if(step == 4){
+            checkPanel(core, "cleared", Liquids.water, Liquids.ozone, Liquids.hydrogen);
+            factory.remove();
+            press.remove();
+        }else if(step == 5){
+            checkPanel(core, "removed");
+            core.liquids.set(Liquids.slag, 200f);
+        }else if(step == 6){
+            checkPanel(core, "stock", Liquids.slag);
+            core.liquids.clear();
+            port.build.configureAny(Liquids.oil);
+        }else if(step == 7){
+            checkPanel(core, "empty", Liquids.oil);
+            corner.remove();
+        }else if(step == 8){
+            require(!core.formed, "bars-gap", core.formed);
+            checkPanel(core, "broken");
+            corner.setBlock(requireBlock("integrated-factory-integrated-shell"), Team.sharded);
+        }else if(step == 9){
+            require(core.formed, "bars-reformed", core.formed);
+            checkPanel(core, "restored", Liquids.oil);
             pass();
         }
     }
@@ -570,50 +634,48 @@ public final class VisualProbe{
         core.liquids.set(Liquids.hydrogen, 100f);
     }
 
-    /**
-     * The hover panel adds one bar per liquid in {@code liquidBarLiquids} on top
-     * of the block's health bar. The probe counts the rows, reads every per-kind
-     * ratio and checks that the block no longer registers the generic
-     * {@code "liquid"} bar that would follow {@code liquids.current()}.
-     */
+    /** Inspect the actual labels after Arc has updated the dynamic bar names. */
+    private static Seq<Bar> checkPanel(FactoryCore.FactoryCoreBuild core, String stage, Liquid... expected){
+        Table table = new Table();
+        core.displayBars(table);
+        table.act(0f);
+        Seq<Bar> rows = bars(table);
+        String label = "panel-" + stage;
+        boolean matches = rows.size == expected.length + 1;
+        StringBuilder actual = new StringBuilder("rows=" + rows.size);
+        try{
+            Field name = Bar.class.getDeclaredField("name");
+            name.setAccessible(true);
+            for(int i = 0; i < expected.length && i + 1 < rows.size; i++){
+                Liquid liquid = expected[i];
+                Bar row = rows.get(i + 1);
+                float ratio = fraction(row);
+                actual.append(' ').append(name.get(row)).append('=').append(ratio);
+                float target = core.liquids.get(liquid) / core.block.liquidCapacity;
+                matches &= liquid.localizedName.equals(name.get(row)) && Math.abs(ratio - target) < 0.0001f;
+            }
+        }catch(ReflectiveOperationException error){
+            throw new AssertionError("cannot read Bar.name", error);
+        }
+        require(matches, label, actual);
+        return rows;
+    }
+
     private static void checkLiquidBars(){
         FactoryCore.FactoryCoreBuild core = core(0);
-        Seq<Liquid> liquids = core.liquidBarLiquids;
-
-        require(core.liquidBarCount == liquids.size, "core-bars-count-matches",
-            "count=" + core.liquidBarCount + " size=" + liquids.size);
-        //water is a role through the interior multi-press, ozone and hydrogen
-        //are stored kinds; content order puts water first
-        require(core.liquidBarCount == 3, "core-bars-count", core.liquidBarCount);
-        require(liquids.contains(Liquids.water) && liquids.contains(Liquids.ozone)
-            && liquids.contains(Liquids.hydrogen), "core-bars-contents", names(liquids));
 
         Seq<String> keys = barKeys(core.block);
         require(!keys.contains("liquid"), "core-bars-no-generic-liquid", keys);
         require(keys.contains("health"), "core-bars-health", keys);
 
-        Table table = new Table();
-        core.displayBars(table);
-        Seq<Bar> bars = bars(table);
-        require(bars.size == core.liquidBarCount + 1, "core-bars-rows",
-            "bars=" + bars.size + " expected=" + (core.liquidBarCount + 1));
-
-        float total = 0f;
-        for(Liquid liquid : liquids) total += core.liquids.get(liquid);
-
-        float worst = 0f;
-        for(int i = 0; i < liquids.size; i++){
-            Liquid liquid = liquids.get(i);
-            float expected = core.liquids.get(liquid) / core.block.liquidCapacity;
-            worst = Math.max(worst, Math.abs(fraction(bars.get(i + 1)) - expected));
-        }
-        require(worst < 0.0001f, "core-bars-fractions", "worst-delta=" + worst);
+        Seq<Bar> bars = checkPanel(core, "original", Liquids.water, Liquids.ozone, Liquids.hydrogen);
+        float total = core.liquids.get(Liquids.water) + core.liquids.get(Liquids.ozone) + core.liquids.get(Liquids.hydrogen);
 
         //unequal kinds: no per-kind bar can be showing the total ratio instead
         float totalRatio = total / core.block.liquidCapacity;
         float largestGap = 0f;
-        for(int i = 0; i < liquids.size; i++){
-            largestGap = Math.max(largestGap, Math.abs(fraction(bars.get(i + 1)) - totalRatio));
+        for(int i = 1; i < bars.size; i++){
+            largestGap = Math.max(largestGap, Math.abs(fraction(bars.get(i)) - totalRatio));
         }
         require(largestGap > 0.05f, "core-bars-not-total",
             "largest-gap=" + largestGap + " total=" + totalRatio);
@@ -660,14 +722,6 @@ public final class VisualProbe{
         }catch(ReflectiveOperationException error){
             throw new AssertionError("cannot read Bar.fraction actual=" + error);
         }
-    }
-
-    private static Seq<String> names(Seq<? extends MappableContent> contents){
-        Seq<String> out = new Seq<>();
-        for(MappableContent content : contents){
-            out.add(content.name);
-        }
-        return out;
     }
 
     /**

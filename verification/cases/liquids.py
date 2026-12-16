@@ -34,7 +34,7 @@ case starts with ``fx.reset(...)``, so no case observes the world left by an
 earlier one.
 """
 
-from verification.lib.checks import check, check_close, check_in
+from verification.lib.checks import check, check_close
 
 PREFIX = "integrated-factory-"
 
@@ -104,11 +104,11 @@ PUSH_EXPECTED = 50
 STORAGE_SEED = 1000
 
 
-def place_frame(fx):
-    """Places only the 8x8 two-tile-thick shell frame."""
-    for dx in range(SIZE):
-        for dy in range(SIZE):
-            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+def place_frame(fx, size=SIZE):
+    """Places a two-tile-thick shell frame."""
+    for dx in range(size):
+        for dy in range(size):
+            if dx < BAND or dy < BAND or dx >= size - BAND or dy >= size - BAND:
                 fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
 
 
@@ -200,7 +200,7 @@ def test_liquid_input(fx):
     # while the electrolyzer is being fed (AC-9)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check("liquid_input.core-water", liquid(core, WATER) > 0, True)
-    check_in("liquid_input.bars-contain-water", WATER, core_liquid_bars(fx)["liquidBarLiquids"])
+    check("liquid_input.no-panel", fx.building(*CORE_ANCHOR, fields=("liquidRoles",))["fields"]["liquidRoles"], None)
     # an unconfigured liquid output port takes nothing, so the output side stays
     # clean while the products wait in the core
     check_close("liquid_input.output-port-empty", liquid(port_state(fx, OUTPUT), WATER), 0.0)
@@ -636,63 +636,52 @@ def test_liquid_core_third_liquid(fx):
     check_close("liquid_core_third_liquid.hydrogen-kept", liquid(core, HYDROGEN), 500.0)
 
 
-def core_liquid_bars(fx):
-    """Returns the core's hover-panel bar fields."""
-    return fx.building(
-        CORE_ANCHOR[0], CORE_ANCHOR[1], fields=("liquidBarLiquids", "liquidBarCount")
-    )["fields"]
-
-
-def test_liquid_bars_roles(fx):
-    """Role liquids keep a bar after the cache is cleared, in content order (task #16).
-
-    The structure has a water input port and an electrolyzer, so the roles are
-    water (consumed), ozone and hydrogen (produced). The order is the order of
-    ``content.liquids()`` in v160.8 (``Liquids.java``: water, ..., ozone,
-    hydrogen), not the order in which routing moved the liquids. Cutting the
-    power source, the water source and the factory's stock leaves a formed
-    structure with an empty cache; the three role bars must still be listed and
-    the count must not change.
-    """
+def test_headless_bars(fx):
+    """Match the 16x16 dome scene after its screenshots."""
     fx.reset(48, 48)
-    place_and_scan(fx)
-    check("liquid_bars.formed", core_state(fx)["formed"], True)
+    place_frame(fx, 16)
+    x, y = ORIGIN
+    fx.place(x, y, CORE)
+    fx.place(x - 1, y, POWER_SOURCE)
+    fx.place(x + 7, y + 7, "multi-press")
+    fx.place(x + 4, y, LIQUID_OUTPUT)
+    fx.config(x + 4, y, OZONE, kind="liquid")
+    fx.set(x, y, liquids={SLAG: 200})
+    fx.tick(60)
+    fields = ("fxTick", "barRebuilds")
+    start = fx.building(x, y, fields=fields)["fields"]
+    fx.tick(600)
+    end = fx.building(x, y, fields=fields)["fields"]
+    print("BARS", {key: end[key] - start[key] for key in fields})
+    check("headless.ticks", end["fxTick"] - start["fxTick"], 600)
+    check("headless.rebuilds", end["barRebuilds"], 0)
 
-    fx.tick(180)
-    bars = core_liquid_bars(fx)
-    names = bars["liquidBarLiquids"]
-    check("liquid_bars.count-matches", bars["liquidBarCount"], len(names))
-    check("liquid_bars.roles", names, [WATER, OZONE, HYDROGEN])
+    def check_panel(stage, formed=True):
+        state = fx.building(x, y, fields=("formed", "liquidRoles"))["fields"]
+        check(f"headless.{stage}.formed", state["formed"], formed)
+        check(f"headless.{stage}.no-panel", state["liquidRoles"], None)
 
-    # no water, no power and no factory stock: the cache can only stay empty. The
-    # input port is cleared too, because input water now waits in the core cache
-    fx.remove(WATER_SOURCE[0], WATER_SOURCE[1])
-    fx.remove(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1])
-    fx.set(INPUT[0], INPUT[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
-    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 0, OZONE: 0, HYDROGEN: 0})
+    check_panel("stable")
+    fx.config(x + 4, y, "oil", kind="liquid")
     fx.tick(1)
-
-    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check("liquid_bars.cache-empty", core["liquids"], {})
-    cleared = core_liquid_bars(fx)
-    check("liquid_bars.cleared", cleared["liquidBarLiquids"], [WATER, OZONE, HYDROGEN])
-    check("liquid_bars.cleared-count", cleared["liquidBarCount"], len(names))
-
-
-def test_liquid_bars_stock_only(fx):
-    """A liquid only stored in the core gets a bar even with no role (task #16).
-
-    The bare structure has no factory and no filter, so slag has no role at all;
-    it can only appear because the fixture put it in the cache.
-    """
-    fx.reset(48, 48)
-    place_bare(fx)
-    check("liquid_bars.stock-only.formed", core_state(fx)["formed"], True)
-
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={SLAG: 200})
+    check_panel("filter")
+    fx.place(x + 3, y + 3, ELECTROLYZER)
     fx.tick(1)
-
-    bars = core_liquid_bars(fx)
-    check("liquid_bars.stock-only-count", bars["liquidBarCount"], 1)
-    check("liquid_bars.stock-only", bars["liquidBarLiquids"], [SLAG])
+    check_panel("added")
+    fx.remove(x + 3, y + 3)
+    fx.remove(x + 7, y + 7)
+    fx.set(x, y, liquids={SLAG: 0})
+    fx.tick(1)
+    check_panel("removed")
+    fx.set(x, y, liquids={SLAG: 200})
+    fx.tick(1)
+    check_panel("stock")
+    fx.set(x, y, liquids={SLAG: 0})
+    fx.tick(1)
+    check_panel("empty")
+    fx.remove(x + 15, y + 15)
+    fx.tick(1)
+    check_panel("broken", False)
+    fx.place(x + 15, y + 15, SHELL)
+    fx.tick(1)
+    check_panel("restored")
