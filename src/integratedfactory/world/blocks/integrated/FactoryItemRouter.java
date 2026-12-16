@@ -46,7 +46,9 @@ import static mindustry.Vars.*;
  * direction depends on the scan, so a caller only routes while
  * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
  * between ticks: a structure that just formed or lost a factory is routed by the
- * next tick.
+ * next tick. Every move also compares the live building's team with the core's
+ * team, so an in-place team change is respected by the next move without a
+ * rescan or a rebuild.
  */
 public class FactoryItemRouter{
     /**
@@ -71,6 +73,8 @@ public class FactoryItemRouter{
             for(int y = core.boundsY; y < core.boundsY + core.boundsHeight; y++){
                 Tile tile = world.tile(x, y);
                 if(tile == null || !(tile.build instanceof ItemInputPort.ItemInputPortBuild port)) continue;
+                //the port belongs to the core's logistics only while it holds the core's team
+                if(port.team != core.team) continue;
 
                 //every item of the port gets its own move: an item the cache
                 //cannot hold must not starve the items behind it
@@ -100,7 +104,7 @@ public class FactoryItemRouter{
 
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
-            if(!seen.add(factory) || factory.items == null) continue;
+            if(!seen.add(factory) || factory.team != core.team || factory.items == null) continue;
 
             //one move per kind per factory: a kind the factory took must not
             //starve the kinds behind it
@@ -135,6 +139,7 @@ public class FactoryItemRouter{
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
             if(!seen.add(factory)) continue;
+            if(factory.team != core.team) continue;
             if(!(factory.block instanceof GenericCrafter crafter) || factory.items == null) continue;
 
             if(crafter.outputItems != null){
@@ -229,6 +234,8 @@ public class FactoryItemRouter{
 
     /** Moves one item from the core cache into the port, if that port's filter accepts it. */
     private static boolean push(FactoryCore.FactoryCoreBuild core, ItemOutputPort.ItemOutputPortBuild port, Item item){
+        //read the live team on every move; no port relationship is cached across ticks
+        if(port.team != core.team) return false;
         if(core.items.get(item) <= 0) return false;
         if(!port.acceptItem(core, item)) return false;
 

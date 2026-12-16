@@ -1,4 +1,4 @@
-"""Structure scanning and the formed state of an integrated factory (task #5).
+"""Structure scanning, the formed state and team isolation of an integrated factory (tasks #5, #30).
 
 A core is formed when it sits in the two-tile-thick frame of a closed shell
 rectangle 8 to 16 tiles wide and high, with ports and shells allowed on the
@@ -11,6 +11,12 @@ the core state.
 
 Each case starts with ``fx.reset(...)``, so no case observes the world left by
 an earlier one. A failing assertion names the core field it read.
+
+The team cases keep the same 8x8 structure and change one target building's
+``team`` field in place: no tile is removed or placed, so the core does not
+rescan and the routing code sees the new owner on its very next tick. Every
+direction is first observed on the same team, then with the target on ``crux``
+while the core stays on ``sharded``, then again after switching back.
 """
 
 from verification.lib.checks import check, check_close
@@ -235,3 +241,291 @@ def test_second_core_stalls_factory(fx):
 def power(fx, anchor):
     """Returns the ``power`` snapshot of the building at ``anchor``."""
     return fx.building(anchor[0], anchor[1])["power"]
+
+
+# ---------------------------------------------------------------------------
+# Team isolation (task #30)
+#
+# Coordinates are those of the 8x8 structure above. The factories sit in the
+# 4x4 interior and never touch the core, so the only path between them is the
+# core cache. No generator and no liquid source is placed: the fixtures seed
+# inventories directly, so a factory that is not powered neither consumes nor
+# produces and every observed value is one routing move.
+# ---------------------------------------------------------------------------
+
+TEAM = "sharded"
+ENEMY = "crux"
+
+ITEM_DEMAND = "surge-smelter"   # 3x3, consumes copper/lead/titanium/silicon
+ITEM_SUPPLY = "graphite-press"  # 2x2, produces graphite from coal
+LIQUID_FACTORY = "electrolyzer" # 3x3, consumes water, produces ozone/hydrogen
+
+COPPER = "copper"
+GRAPHITE = "graphite"
+WATER = "water"
+OZONE = "ozone"
+
+TEAM_CORE = (4, 7)
+# ports on the top band: columns 6 and 9, row 4
+TEAM_ITEM_INPUT = (6, 4)
+TEAM_ITEM_OUTPUT = (9, 4)
+TEAM_LIQUID_INPUT = (6, 4)
+TEAM_LIQUID_OUTPUT = (9, 4)
+# factories in the interior, none adjacent to the core
+TEAM_ITEM_DEMAND = (8, 8)
+TEAM_ITEM_SUPPLY = (7, 7)
+TEAM_LIQUID_FACTORY = (8, 7)
+
+
+def _place_team_structure(fx, ports=(), factories=()):
+    """Places the 8x8 frame, the core, the given ports and interior factories, then scans once."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8, ports=ports)
+    fx.place(TEAM_CORE[0], TEAM_CORE[1], CORE)
+    for anchor, name in factories:
+        fx.place(anchor[0], anchor[1], name)
+    fx.tick(1)
+    check("structure.team.formed", core_state(fx, TEAM_CORE)["formed"], True)
+
+
+def _switch_team(fx, anchor, team):
+    """Changes the building's team in place; the tile is not removed or rebuilt."""
+    fx.set(anchor[0], anchor[1], fields={"team": team})
+
+
+def _item(build, name):
+    return build["items"].get(name, 0)
+
+
+def _fluid(build, name):
+    return build["liquids"].get(name, 0)
+
+
+def test_team_item_input_to_core(fx):
+    """An enemy item input port cannot hand its stock to the core; switching back restores it."""
+    _place_team_structure(fx, ports=(((2, 0), ITEM_INPUT),))
+    check("structure.team.item-input.base-team", fx.building(*TEAM_ITEM_INPUT)["team"], TEAM)
+
+    # same-team control: one item moves in one tick
+    fx.set(*TEAM_ITEM_INPUT, items={COPPER: 10})
+    fx.tick(1)
+    check("structure.team.item-input.same-team-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 9)
+    check("structure.team.item-input.same-team-in", _item(fx.building(*TEAM_CORE), COPPER), 1)
+
+    # switch the port alone to the enemy team without rebuilding it
+    fx.set(*TEAM_ITEM_INPUT, items={COPPER: 10})
+    fx.set(*TEAM_CORE, items={COPPER: 0})
+    _switch_team(fx, TEAM_ITEM_INPUT, ENEMY)
+    check("structure.team.item-input.enemy-team", fx.building(*TEAM_ITEM_INPUT)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.item-input.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check("structure.team.item-input.enemy-move", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 10)
+    check("structure.team.item-input.enemy-core", _item(fx.building(*TEAM_CORE), COPPER), 0)
+
+    # switch back: the very next routing tick moves again
+    _switch_team(fx, TEAM_ITEM_INPUT, TEAM)
+    fx.tick(1)
+    check("structure.team.item-input.restored-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 9)
+    check("structure.team.item-input.restored-in", _item(fx.building(*TEAM_CORE), COPPER), 1)
+
+
+def test_team_core_to_item_factory(fx):
+    """The core cannot feed an enemy item factory; switching back restores the feed."""
+    _place_team_structure(fx, factories=((TEAM_ITEM_DEMAND, ITEM_DEMAND),))
+    check("structure.team.item-demand.base-team", fx.building(*TEAM_ITEM_DEMAND)["team"], TEAM)
+
+    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.set(*TEAM_ITEM_DEMAND, items={COPPER: 0})
+    fx.tick(1)
+    check_close("structure.team.item-demand.same-team-power", power(fx, TEAM_ITEM_DEMAND)["status"], 0.0)
+    check("structure.team.item-demand.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-demand.same-team-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 1)
+
+    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.set(*TEAM_ITEM_DEMAND, items={COPPER: 0})
+    _switch_team(fx, TEAM_ITEM_DEMAND, ENEMY)
+    check("structure.team.item-demand.enemy-team", fx.building(*TEAM_ITEM_DEMAND)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.item-demand.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check("structure.team.item-demand.enemy-supply", _item(fx.building(*TEAM_CORE), COPPER), 10)
+    check("structure.team.item-demand.enemy-factory", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 0)
+
+    _switch_team(fx, TEAM_ITEM_DEMAND, TEAM)
+    fx.tick(1)
+    check("structure.team.item-demand.restored-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-demand.restored-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 1)
+
+
+def test_team_item_factory_to_core(fx):
+    """An enemy item factory's stock cannot be collected by the core; switching back restores it."""
+    _place_team_structure(fx, factories=((TEAM_ITEM_SUPPLY, ITEM_SUPPLY),))
+    check("structure.team.item-supply.base-team", fx.building(*TEAM_ITEM_SUPPLY)["team"], TEAM)
+
+    fx.set(*TEAM_ITEM_SUPPLY, items={GRAPHITE: 10})
+    fx.set(*TEAM_CORE, items={GRAPHITE: 0})
+    fx.tick(1)
+    check("structure.team.item-supply.same-team-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 9)
+    check("structure.team.item-supply.same-team-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 1)
+
+    fx.set(*TEAM_ITEM_SUPPLY, items={GRAPHITE: 10})
+    fx.set(*TEAM_CORE, items={GRAPHITE: 0})
+    _switch_team(fx, TEAM_ITEM_SUPPLY, ENEMY)
+    check("structure.team.item-supply.enemy-team", fx.building(*TEAM_ITEM_SUPPLY)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.item-supply.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check("structure.team.item-supply.enemy-factory", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 10)
+    check("structure.team.item-supply.enemy-core", _item(fx.building(*TEAM_CORE), GRAPHITE), 0)
+
+    _switch_team(fx, TEAM_ITEM_SUPPLY, TEAM)
+    fx.tick(1)
+    check("structure.team.item-supply.restored-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 9)
+    check("structure.team.item-supply.restored-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 1)
+
+
+def test_team_core_to_item_output(fx):
+    """The core cannot fill an enemy item output port; switching back restores the route."""
+    _place_team_structure(fx, ports=(((5, 0), ITEM_OUTPUT),))
+    check("structure.team.item-output.base-team", fx.building(*TEAM_ITEM_OUTPUT)["team"], TEAM)
+
+    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.tick(1)
+    check("structure.team.item-output.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-output.same-team-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
+
+    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.set(*TEAM_ITEM_OUTPUT, items={COPPER: 0})
+    _switch_team(fx, TEAM_ITEM_OUTPUT, ENEMY)
+    check("structure.team.item-output.enemy-team", fx.building(*TEAM_ITEM_OUTPUT)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.item-output.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check("structure.team.item-output.enemy-core", _item(fx.building(*TEAM_CORE), COPPER), 10)
+    check("structure.team.item-output.enemy-port", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 0)
+
+    _switch_team(fx, TEAM_ITEM_OUTPUT, TEAM)
+    fx.tick(1)
+    check("structure.team.item-output.restored-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-output.restored-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
+
+
+def test_team_liquid_input_to_core(fx):
+    """An enemy liquid input port cannot hand its liquid to the core; switching back restores it."""
+    _place_team_structure(fx, ports=(((2, 0), LIQUID_INPUT),))
+    check("structure.team.liquid-input.base-team", fx.building(*TEAM_LIQUID_INPUT)["team"], TEAM)
+
+    fx.set(*TEAM_LIQUID_INPUT, liquids={WATER: 20})
+    fx.tick(1)
+    check_close("structure.team.liquid-input.same-team-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 15.0)
+    check_close("structure.team.liquid-input.same-team-in", _fluid(fx.building(*TEAM_CORE), WATER), 5.0)
+
+    fx.set(*TEAM_LIQUID_INPUT, liquids={WATER: 20})
+    fx.set(*TEAM_CORE, liquids={WATER: 0})
+    _switch_team(fx, TEAM_LIQUID_INPUT, ENEMY)
+    check("structure.team.liquid-input.enemy-team", fx.building(*TEAM_LIQUID_INPUT)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.liquid-input.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check_close("structure.team.liquid-input.enemy-move", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 20.0)
+    check_close("structure.team.liquid-input.enemy-core", _fluid(fx.building(*TEAM_CORE), WATER), 0.0)
+
+    _switch_team(fx, TEAM_LIQUID_INPUT, TEAM)
+    fx.tick(1)
+    check_close("structure.team.liquid-input.restored-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 15.0)
+    check_close("structure.team.liquid-input.restored-in", _fluid(fx.building(*TEAM_CORE), WATER), 5.0)
+
+
+def test_team_core_to_liquid_factory(fx):
+    """The core cannot feed an enemy liquid factory; switching back restores the feed."""
+    _place_team_structure(fx, factories=((TEAM_LIQUID_FACTORY, LIQUID_FACTORY),))
+    check("structure.team.liquid-demand.base-team", fx.building(*TEAM_LIQUID_FACTORY)["team"], TEAM)
+
+    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.set(*TEAM_LIQUID_FACTORY, liquids={WATER: 0})
+    fx.tick(1)
+    check_close("structure.team.liquid-demand.same-team-power", power(fx, TEAM_LIQUID_FACTORY)["status"], 0.0)
+    check_close("structure.team.liquid-demand.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-demand.same-team-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 5.0)
+
+    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.set(*TEAM_LIQUID_FACTORY, liquids={WATER: 0})
+    _switch_team(fx, TEAM_LIQUID_FACTORY, ENEMY)
+    check("structure.team.liquid-demand.enemy-team", fx.building(*TEAM_LIQUID_FACTORY)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.liquid-demand.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check_close("structure.team.liquid-demand.enemy-supply", _fluid(fx.building(*TEAM_CORE), WATER), 20.0)
+    check_close("structure.team.liquid-demand.enemy-factory", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 0.0)
+
+    _switch_team(fx, TEAM_LIQUID_FACTORY, TEAM)
+    fx.tick(1)
+    check_close("structure.team.liquid-demand.restored-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-demand.restored-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 5.0)
+
+
+def test_team_liquid_factory_to_core(fx):
+    """An enemy liquid factory's stock cannot be collected by the core; switching back restores it."""
+    _place_team_structure(fx, factories=((TEAM_LIQUID_FACTORY, LIQUID_FACTORY),))
+    check("structure.team.liquid-supply.base-team", fx.building(*TEAM_LIQUID_FACTORY)["team"], TEAM)
+
+    fx.set(*TEAM_LIQUID_FACTORY, liquids={OZONE: 10})
+    fx.set(*TEAM_CORE, liquids={OZONE: 0})
+    fx.tick(1)
+    check_close("structure.team.liquid-supply.same-team-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 5.0)
+    check_close("structure.team.liquid-supply.same-team-in", _fluid(fx.building(*TEAM_CORE), OZONE), 5.0)
+
+    fx.set(*TEAM_LIQUID_FACTORY, liquids={OZONE: 10})
+    fx.set(*TEAM_CORE, liquids={OZONE: 0})
+    _switch_team(fx, TEAM_LIQUID_FACTORY, ENEMY)
+    check("structure.team.liquid-supply.enemy-team", fx.building(*TEAM_LIQUID_FACTORY)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.liquid-supply.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check_close("structure.team.liquid-supply.enemy-factory", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 10.0)
+    check_close("structure.team.liquid-supply.enemy-core", _fluid(fx.building(*TEAM_CORE), OZONE), 0.0)
+
+    _switch_team(fx, TEAM_LIQUID_FACTORY, TEAM)
+    fx.tick(1)
+    check_close("structure.team.liquid-supply.restored-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 5.0)
+    check_close("structure.team.liquid-supply.restored-in", _fluid(fx.building(*TEAM_CORE), OZONE), 5.0)
+
+
+def test_team_core_to_liquid_output(fx):
+    """The core cannot fill an enemy liquid output port; switching back restores the route."""
+    _place_team_structure(fx, ports=(((5, 0), LIQUID_OUTPUT),))
+    fx.config(TEAM_LIQUID_OUTPUT[0], TEAM_LIQUID_OUTPUT[1], WATER, kind="liquid")
+    check("structure.team.liquid-output.base-team", fx.building(*TEAM_LIQUID_OUTPUT)["team"], TEAM)
+
+    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.tick(1)
+    check_close("structure.team.liquid-output.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-output.same-team-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
+
+    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.set(*TEAM_LIQUID_OUTPUT, liquids={WATER: 0})
+    _switch_team(fx, TEAM_LIQUID_OUTPUT, ENEMY)
+    check("structure.team.liquid-output.enemy-team", fx.building(*TEAM_LIQUID_OUTPUT)["team"], ENEMY)
+    fx.tick(1)
+    check("structure.team.liquid-output.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
+    check_close("structure.team.liquid-output.enemy-core", _fluid(fx.building(*TEAM_CORE), WATER), 20.0)
+    check_close("structure.team.liquid-output.enemy-port", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 0.0)
+
+    _switch_team(fx, TEAM_LIQUID_OUTPUT, TEAM)
+    fx.tick(1)
+    check_close("structure.team.liquid-output.restored-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-output.restored-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
+
+
+def test_team_power_isolation_preserved(fx):
+    """The existing insulation rule stays: an outside beam node still cannot power the interior."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    fx.place(TEAM_CORE[0], TEAM_CORE[1], CORE)
+    fx.place(8, 7, "multi-press")
+    fx.place(8, 3, "beam-node")
+    fx.place(8, 2, "power-source")
+    fx.tick(1)
+    check("structure.team.power-isolation.formed", core_state(fx, TEAM_CORE)["formed"], True)
+    fx.tick(5)
+
+    press = power(fx, (8, 7))
+    core = power(fx, TEAM_CORE)
+    beam = power(fx, (8, 3))
+    check_close("structure.team.power-isolation.press-status", press["status"], 0.0)
+    check("structure.team.power-isolation.press-on-core", press["graph"], core["graph"])
+    check("structure.team.power-isolation.beam-separate", press["graph"] != beam["graph"], True)

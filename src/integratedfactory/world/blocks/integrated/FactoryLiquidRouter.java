@@ -50,7 +50,9 @@ import static mindustry.Vars.*;
  * scan, so a caller only routes while
  * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
  * between ticks: a structure that just formed or lost a factory is routed by
- * the next tick.
+ * the next tick. Every move also compares the live building's team with the
+ * core's team, so an in-place team change is respected by the next move
+ * without a rescan or a rebuild.
  */
 public class FactoryLiquidRouter{
     /** Five units per tick equals the spec's 300 liquid per second. */
@@ -71,6 +73,8 @@ public class FactoryLiquidRouter{
             for(int y = core.boundsY; y < core.boundsY + core.boundsHeight; y++){
                 Tile tile = world.tile(x, y);
                 if(tile == null || !(tile.build instanceof LiquidInputPort.LiquidInputPortBuild port)) continue;
+                //the port belongs to the core's logistics only while it holds the core's team
+                if(port.team != core.team) continue;
 
                 //every liquid of the port gets its own five-unit move: a liquid
                 //the cache cannot hold must not starve the liquids behind it
@@ -149,6 +153,7 @@ public class FactoryLiquidRouter{
 
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
+            if(factory.team != core.team) continue;
             if(!seen.add(factory)) continue;
             if(!(factory.block instanceof GenericCrafter crafter) || factory.liquids == null) continue;
 
@@ -202,6 +207,7 @@ public class FactoryLiquidRouter{
 
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
+            if(factory.team != core.team) continue;
             if(factory.liquids == null) continue;
             if(!factory.block.consumesLiquid(liquid) || !factory.acceptLiquid(core, liquid)) continue;
             if(factory.block.liquidCapacity - factory.liquids.get(liquid) <= 0f) continue;
@@ -244,6 +250,8 @@ public class FactoryLiquidRouter{
 
     /** Moves up to one tick's worth from the core cache into the port, if its filter accepts it. */
     private static boolean push(FactoryCore.FactoryCoreBuild core, LiquidOutputPort.LiquidOutputPortBuild port, Liquid liquid){
+        //read the live team on every move; no port relationship is cached across ticks
+        if(port.team != core.team) return false;
         if(core.liquids.get(liquid) <= 0f) return false;
         if(!port.acceptLiquid(core, liquid)) return false;
 
