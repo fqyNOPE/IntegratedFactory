@@ -209,7 +209,7 @@ public final class VisualProbe{
             try{
                 if(!Vars.state.isPlaying()) throw new AssertionError("playing actual=" + Vars.state.getState());
                 if(Boolean.getBoolean("prototype.satellite")){
-                    satellitePreview(++tick % 240);
+                    satellitePreview(++tick % 480);
                     return;
                 }
                 if(++tick > TICK_TIMEOUT) throw new AssertionError("scenario timeout tick=" + tick);
@@ -227,15 +227,36 @@ public final class VisualProbe{
         Core.camera.position.set(core.x + 60f, core.y + 60f);
         Vars.renderer.setScale(4f);
         Tile source = Vars.world.tile(DOME_X - 1, DOME_Y);
-        if(frame == 1) source.remove();
+        if(frame == 1){
+            source.remove();
+            Team owner = tick % 960 < 480 ? Team.sharded : Team.crux;
+            for(int x = DOME_X; x < DOME_X + DOME_SIZE; x++){
+                for(int y = DOME_Y; y < DOME_Y + DOME_SIZE; y++){
+                    Tile tile = Vars.world.tile(x, y);
+                    if(tile.build != null && tile.build.team != owner) tile.build.changeTeam(owner);
+                }
+            }
+        }
         if(frame == 30){
             require(core.formed && core.satelliteAge == 0f, "satellite-off", core.satelliteAge);
             if(tick == 30) initialUnits = Groups.unit.size();
-            require(Core.atlas.find("integrated-factory-satellite").found(), "satellite-sprite", true);
+            require(Core.atlas.find("integrated-factory-target-dummy-unit-full").found(), "satellite-sprite", true);
         }
-        if(frame == 48) source.setBlock(Blocks.powerSource, Team.sharded);
+        Tile corner = Vars.world.tile(DOME_X + DOME_SIZE - 1, DOME_Y + DOME_SIZE - 1);
+        if(frame == 48 || frame == 240) source.setBlock(Blocks.powerSource, core.team);
+        if(frame == 195 || frame == 380) source.remove();
+        if(frame == 300 || frame == 380) corner.remove();
+        if(frame == 330 || frame == 460) corner.setBlock(requireBlock("integrated-factory-integrated-shell"), core.team);
+        if(frame == 80 || frame == 144) require(core.flight < 1f && core.domeAlpha == 0f, "flight-no-frame", core.domeAlpha);
+        if(frame == 174 || frame == 213) require(core.domeAlpha > 0.3f && core.domeAlpha < 0.7f, "fade", core.domeAlpha);
+        if(frame == 194 || frame == 285) require(core.domeAlpha > 0.99f, "full-frame", core.domeAlpha);
+        if(frame == 235) require(core.flight == 1f && core.domeAlpha == 0f, "unpowered-hover", core.flight);
+        if(frame == 325 || frame == 345 || frame == 415) require(!core.formed == (frame != 345) && core.flight > 0.2f && core.flight < 0.95f, "return-flight", core.flight);
+        if(frame == 378) require(core.flight == 1f, "recovered-flight", core.flight);
+        if(frame == 345 || frame == 220 || frame == 30) require(core.landingTime == 0f, "no-false-impact", core.landingTime);
+        if(frame == 455) require(core.flight == 0f && core.landingTime > 0f, "docked-impact", core.landingTime);
         if(frame == 80 || frame == 160 || frame == 220){
-            require(frame == 80 ? core.satelliteAge > 0f && core.satelliteAge < 72f : core.satelliteAge >= 72f,
+            require(frame == 80 ? core.flight > 0f && core.flight < 1f : core.flight == 1f,
                 "satellite-phase", core.satelliteAge);
             require(initialUnits == Groups.unit.size(), "satellite-units", Groups.unit.size());
         }
@@ -243,8 +264,8 @@ public final class VisualProbe{
             Log.info("SAT frame=@ power=@ age=@ units=@", frame, StructureDome.powerFraction(core), core.satelliteAge, Groups.unit.size());
         }
         if(Boolean.getBoolean(SCREENSHOT_PROPERTY)){
-            if(tick >= 36 && tick <= 234 && tick % 6 == 0) screenshot("sat-" + tick);
-            if(tick == 465) Core.app.exit();
+            if((tick >= 36 && tick <= 468 && tick % 6 == 0) || tick == 648) screenshot("sat-" + tick);
+            if(tick == 945) Core.app.exit();
         }
     }
 

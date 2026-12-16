@@ -7,6 +7,8 @@ import arc.graphics.g2d.Lines;
 import arc.math.Mathf;
 import arc.struct.FloatSeq;
 import arc.util.Time;
+import arc.util.Tmp;
+import mindustry.graphics.Drawf;
 import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
 
@@ -18,9 +20,8 @@ import static mindustry.Vars.*;
  * <p>It is drawn from {@link FactoryCore.FactoryCoreBuild#draw()}, not created
  * as an {@link mindustry.entities.Effect}, so it cannot rely on
  * {@code Effect.shouldCreate()} and checks the game's {@code effects} setting
- * itself. Nothing here is saved, synced or registered as content: an unformed
- * structure, a headless server or a client with the effects setting off draws
- * nothing at all.
+ * itself. On structure failure only the returning drone remains visible.
+ * Flight and opacity are local visual state, never saved or synced.
  *
  * <p>The dome is a rectangular hood over the whole structure, not an ellipse:
  * an outer rectangle exactly on the shell band's visible outer edge, a top face
@@ -73,17 +74,17 @@ public final class StructureDome{
     private StructureDome(){
     }
 
-    /** Whether the dome may be drawn: client only, effects on, structure formed and powered. */
+    /** The frame can still be fading out after a power loss. */
     public static boolean visible(FactoryCore.FactoryCoreBuild core){
         return !headless && renderer != null && renderer.enableEffects && core.formed
-            && powerFraction(core) > minPower;
+            && core.domeAlpha > minPower;
     }
 
     /**
      * The fraction of the power the structure asked for that the graph actually
      * supplied, in {@code 0..1}. The graph's satisfaction is the same value the
      * vanilla consumers use for their status, so a half-powered structure draws
-     * a half-opacity dome and an unpowered one draws none.
+     * a half-opacity dome and an unpowered one draws none after fading.
      */
     public static float powerFraction(FactoryCore.FactoryCoreBuild core){
         if(core.power == null || core.power.graph == null) return 0f;
@@ -98,18 +99,43 @@ public final class StructureDome{
         return Mathf.clamp(satisfaction);
     }
 
-    /**
-     * Draws the dome of the given core. A hidden dome costs one boolean check:
-     * the visibility rule is the first statement, so the core calls this
-     * unconditionally from {@code draw()}. The caller still owns the surrounding
-     * draw state: this method restores the z it was called with and resets the
-     * colour and stroke, so the core's state bar and the blocks around it are
-     * drawn as if the dome had not been there.
-     */
+    private static final float landingDuration = 40f;
+    private static final float launchDuration = 108f;
+
+    static void update(FactoryCore.FactoryCoreBuild core){
+        float power = powerFraction(core);
+        float dt = Time.delta;
+        float previousFlight = core.flight;
+        if(core.formed && (core.flight > 0f || power > minPower)){
+            // Keep the last valid destination while the scanner clears invalid bounds.
+            core.destinationX = (outerLeft(core) + outerRight(core)) / 2f;
+            core.destinationY = (outerBottom(core) + outerTop(core)) / 2f;
+            core.flight = Math.min(1f, core.flight + dt / launchDuration);
+        }else{
+            core.flight = Math.max(0f, core.flight - dt / 72f);
+        }
+        core.landingTime = previousFlight > 0f && core.flight == 0f ? landingDuration : Math.max(0f, core.landingTime - dt);
+        core.satelliteAge = core.flight > 0f ? core.satelliteAge + dt : 0f;
+        float target = power > minPower ? intensity(power) : 0f;
+        core.domeAlpha = core.flight < 1f || !core.formed ? 0f :
+            Mathf.approach(core.domeAlpha, target, dt / 36f);
+    }
+
     public static void draw(FactoryCore.FactoryCoreBuild core){
-        //a formed core always has a box; an empty one would draw a degenerate
-        //rectangle at the origin of the map
-        if(!visible(core) || core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
+        if(headless || renderer == null || !renderer.enableEffects || (core.flight <= 0f && core.landingTime <= 0f)) return;
+        float z = Draw.z();
+        if(visible(core)) drawFrameLayers(core);
+        Draw.z(Layer.power + 1.5f);
+        if(core.landingTime > 0f) padBurst(core, landingDuration - core.landingTime, true);
+        if(core.flight > 0f){
+            if(core.satelliteAge < 40f && core.formed) padBurst(core, core.satelliteAge, false);
+            satellite(core, core.destinationX, core.destinationY);
+        }
+        Draw.z(z);
+        Draw.reset();
+    }
+
+    private static void drawFrameLayers(FactoryCore.FactoryCoreBuild core){
 
         //every edge comes from the public geometry methods below, so the client
         //probe compares the same numbers the renderer uses
@@ -124,8 +150,7 @@ public final class StructureDome{
 
         //the dome is yellow at any nonzero power; only the alpha follows the
         //satisfaction, so a starved structure fades instead of changing hue
-        float dim = intensity(powerFraction(core));
-        if(dim <= minPower) return;
+        float dim = core.domeAlpha;
         Color color = Pal.accent;
         float previousZ = Draw.z();
 
@@ -136,33 +161,125 @@ public final class StructureDome{
         drawGrid(innerLeft, innerBottom, innerRight, innerTop, color, dim);
         drawFrame(left, bottom, right, top, innerLeft, innerBottom, innerRight, innerTop, color, dim);
         drawEnergy(innerLeft, innerBottom, innerRight, innerTop, color, dim);
-        if(core.satelliteAge > 0f) satellite(core, (left + right) / 2f, (bottom + top) / 2f);
 
         //the state bar and every later block assume the z and colour they left behind
         Draw.z(previousZ);
         Draw.reset();
     }
 
+    // Deterministic particles keep their directions between renders, including map screenshots.
+    private static void padBurst(FactoryCore.FactoryCoreBuild core, float age, boolean landing){
+        float x = core.x, y = core.y, fade = 1f - age / 40f;
+        float wave = Mathf.clamp(age / (landing ? 13f : 23f));
+        float spread = 1f - fade * fade * fade;
+        for(int i = 0; i < 20; i++){
+            float angle = i * 137.51f + core.id % 90;
+            float dx = Mathf.cosDeg(angle), dy = Mathf.sinDeg(angle);
+            float distance = 4f + spread * (12f + i * 7 % 17);
+            float px = x + dx * distance, py = y + dy * distance;
+            if(landing || i % 2 == 0){
+                Draw.color(Color.lightGray, (landing ? 0.58f : 0.32f) * fade);
+                Fill.circle(px, py, (2f + i % 4) * spread);
+            }
+            if(!landing){
+                Draw.color(core.team.color, fade);
+                Lines.stroke(1.7f * fade);
+                Lines.line(px, py, px + dx * 7f * fade, py + dy * 7f * fade);
+            }
+        }
+        if(wave < 1f){
+            Draw.color(core.team.color, Color.white, 1f - wave);
+            Lines.stroke((landing ? 3f : 2.4f) * (1f - wave));
+            Lines.circle(x, y, 3f + (landing ? 23f * wave : 26f * wave * (2f - wave)));
+            float flash = Mathf.clamp(1f - age / 10f);
+            Draw.color(core.team.color, flash * 0.48f);
+            Fill.circle(x, y, 14f * flash);
+            Draw.color(Color.white, flash);
+            Fill.circle(x, y, 7f * flash);
+        }
+        Lines.stroke(1f);
+        Draw.color();
+    }
+
+    // Accelerate away from the pad, then brake at the hover point. The same
+    // curve is traversed in reverse if the shell breaks during ascent.
+    private static float travel(float t){
+        float u = t * t;
+        return u * u * (3f - 2f * u);
+    }
+
+    private static float altitude(float t, float p){
+        return 26f * Mathf.sin(p * Mathf.pi) + 32f * t * t * (1f - p);
+    }
+
+    private static void flare(float x, float y, float angle, float strength, Color team){
+        Draw.color();
+        Draw.blend(arc.graphics.Blending.additive);
+        float alpha = Mathf.clamp(strength);
+        Fill.light(x, y, 32, 46f * strength, Tmp.c2.set(team).a(0.95f * alpha), Tmp.c1.set(team).a(0f));
+        Fill.light(x, y, 24, 23f * strength, Tmp.c2.set(Color.white).a(alpha), Tmp.c1.set(team).a(0f));
+        for(int i = 0; i < 4; i++){
+            float a = angle + 90f * i;
+            Draw.color(team, 0.84f * strength);
+            Drawf.tri(x, y, 8f * strength, 44f * strength, a);
+            Draw.color(Color.white, alpha);
+            Drawf.tri(x, y, 3f * strength, 32f * strength, a);
+        }
+        Draw.blend();
+        Draw.color();
+    }
+
     // PROTOTYPE / 一次性. The ground shadow follows the flight across the roof.
     private static void satellite(FactoryCore.FactoryCoreBuild core, float cx, float cy){
-        float t = Mathf.clamp(core.satelliteAge / 72f);
-        float p = t * t * (3f - 2f * t);
+        float t = core.flight;
+        float p = travel(t);
         float x = core.x + (cx - core.x) * p, ground = core.y + (cy - core.y) * p;
-        float lift = 18f * Mathf.sin(t * Mathf.pi) + 1.6f * Mathf.sin((core.satelliteAge - 72f) / 15f) * p;
-        float y = ground + lift, size = 0.25f + 0.75f * Mathf.clamp(t * 3f);
+        float lift = altitude(t, p) + 1.6f * Mathf.sin((core.satelliteAge - launchDuration) / 15f) * p;
+        float boost = Mathf.sin(t * Mathf.pi);
+        float y = ground + lift, size = Mathf.clamp(t * 9f) * (1f + 0.38f * boost * boost);
         Draw.z(Layer.power + 2f);
         Draw.color(Color.black, 0.38f);
         Fill.circle(x, ground - 5f * p, 5f * size);
-        Draw.color(Pal.accent);
-        if(t < 1f){
-            Lines.stroke(1.6f * (1f - t));
-            Lines.circle(core.x, core.y, 3f + 14f * t);
-            Lines.line(x, y, x - 11f * (1f - t), y - 15f * (1f - t));
+        if(core.formed && t < 1f){
+            // Sample the ascent arc behind the nozzle. Fade out before hovering.
+            float thrust = Mathf.clamp((1f - t) * 4f) * Mathf.clamp(core.satelliteAge / 12f);
+            for(int i = 20; i > 0; i--){
+                float u = t - i / launchDuration;
+                if(u <= 0f) continue;
+                float q = travel(u);
+                float tx = core.x + (cx - core.x) * q;
+                float ty = core.y + (cy - core.y) * q + altitude(u, q);
+                float heat = 1f - i / 21f;
+                Draw.color(Color.lightGray, core.team.color, heat);
+                Draw.alpha(thrust * heat);
+                Fill.circle(tx, ty, (7f - heat * 3f) * thrust);
+                Draw.color(Color.white, heat * heat * thrust);
+                Fill.circle(tx, ty, 2.6f * heat * thrust);
+            }
+            flare(x, y, 150f * t + 15f, thrust * (0.38f + 0.72f * boost * boost), core.team.color);
+        }else if(!core.formed && t < 0.4f){
+            float brake = 1f - t / 0.4f;
+            Draw.color(core.team.color, brake);
+            Lines.stroke(1.3f);
+            Lines.circle(core.x, core.y, 4f + 15f * (1f - brake));
             Lines.stroke(1f);
         }
-        Fill.circle(x, y - 5f * size, size * (1.1f + 2f * (1f - t)));
+        float angle = -108f * (1f - t) * (1f - t);
+        for(int i = 0; i < 4; i++){
+            float direction = angle + i * 90f;
+            float dx = Mathf.cosDeg(direction), dy = Mathf.sinDeg(direction);
+            float r = size * (2f + 0.55f * Mathf.sin(core.satelliteAge / 3f + i * 0.3f) + 1.3f * (1f - t));
+            float ex = x + size * 7f * dx;
+            float ey = y + size * 7f * dy;
+            Draw.color(core.team.color, 0.22f);
+            Fill.circle(ex, ey, r * 1.55f);
+            Draw.color(core.team.color);
+            Fill.circle(ex, ey, r);
+            Draw.color(Color.white);
+            Fill.circle(ex - dx * r * 0.35f, ey - dy * r * 0.35f, r * 0.52f);
+        }
         Draw.color();
-        Draw.rect(arc.Core.atlas.find("integrated-factory-satellite"), x, y, 20f * size, 12.5f * size, -18f * (1f - t));
+        Draw.rect(arc.Core.atlas.find("integrated-factory-target-dummy-unit-full"), x, y, 13f * size, 13f * size, angle);
     }
 
     // -- geometry ---------------------------------------------------------
