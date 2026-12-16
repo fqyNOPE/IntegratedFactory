@@ -66,11 +66,12 @@ public class ItemOutputPort extends Block{
             //one dump per held kind: dump(item) pushes one item to a neighbour that
             //accepts it and leaves it here when none does, and the timer caps each
             //kind at the same rate. Dumping once for the whole inventory would let
-            //the first kind starve the others.
+            //the first kind starve the others. Check the live filter before each
+            //push so a filter change also applies to items already cached here.
             if(items.total() <= 0 || !timer(timerDump, FactoryItemRouter.ticksPerItem)) return;
 
             for(Item item : content.items()){
-                if(items.get(item) > 0) dump(item);
+                if(items.get(item) > 0 && (filter == null || filter == item)) dump(item);
             }
         }
 

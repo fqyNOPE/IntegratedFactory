@@ -1,4 +1,4 @@
-"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26).
+"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26, #31).
 
 A formed structure has one cache, the core, and this module observes each leg of
 the path from the game side:
@@ -11,7 +11,8 @@ the path from the game side:
 * the core collects the factory's ``outputItems`` into its own cache first, and
   an output port only forwards what the core hands over: one item per port per
   tick (60 items/s), an empty filter accepts every item and a filter is a
-  whitelist;
+  whitelist, including for items already cached in the port when the filter
+  changes;
 * the core cache holds 200 of each item, not 200 items in total.
 
 The sample factory is the vanilla ``surge-smelter``: 3x3, ``hasPower``, it
@@ -26,9 +27,10 @@ deterministic.
 
     python verification/run.py items
 
-must exit 0 and print ``PASS item_input``, ``PASS item_output`` and
-``PASS item_filter``. Every case starts with ``fx.reset(...)``, so no case
-observes the world left by an earlier one.
+must exit 0 and print every ``PASS`` assertion, including the filter-change
+cases ``item_filter_change.*`` and ``item_filter_switch_back.*``. Every case
+starts with ``fx.reset(...)``, so no case observes the world left by an earlier
+one.
 """
 
 from verification.lib.checks import check, check_true
@@ -327,6 +329,162 @@ def test_item_filter(fx):
 
     check("item_filter.matching-port", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 1)
     check("item_filter.unfiltered-idle", port_state(fx, unfiltered)["itemsTotal"], 0)
+
+
+def filter_observation(fx, label):
+    """Prints and returns the live filter, port inventory and receiver inventory."""
+    port = port_state(fx, OUTPUT, fields=("filter",))
+    receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
+    print(
+        f"OBS {label} filter={port['fields']['filter']} "
+        f"port={port['items']} receiver={receiver} core={core}"
+    )
+    return port, receiver
+
+
+def cache_copper_and_lead_with_blocked_receiver(fx, prefix):
+    """Caches copper, changes the filter to lead, then caches lead.
+
+    The vanilla container holds 300 of each item in v160.8. Seeding its copper
+    and lead slots to that limit makes it refuse both items without placing a
+    test-only block next to the port. The receiver is emptied only after both
+    kinds are already in the port, so the first output tick opens the phase
+    observed by the filter regression.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    check(f"{prefix}.formed", core_state(fx)["formed"], True)
+
+    fx.config(OUTPUT[0], OUTPUT[1], "copper")
+    check(
+        f"{prefix}.initial-filter",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        "copper",
+    )
+    fx.set(
+        CONTAINER_ANCHOR[0],
+        CONTAINER_ANCHOR[1],
+        items={"copper": 300, "lead": 300},
+    )
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 10})
+    fx.tick(12)
+    port, receiver = filter_observation(fx, f"{prefix}.copper-blocked")
+    check(f"{prefix}.copper-cached-while-blocked", port["items"].get("copper", 0), 10)
+    check(f"{prefix}.receiver-full-copper", receiver.get("copper", 0), 300)
+
+    fx.config(OUTPUT[0], OUTPUT[1], "lead")
+    check(
+        f"{prefix}.filter-is-lead",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        "lead",
+    )
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"lead": 15})
+    fx.tick(16)
+    port, receiver = filter_observation(fx, f"{prefix}.lead-blocked")
+    check(f"{prefix}.copper-kept-while-blocked", port["items"].get("copper", 0), 10)
+    check(f"{prefix}.lead-cached-while-blocked", port["items"].get("lead", 0), 15)
+    check(f"{prefix}.receiver-full-lead", receiver.get("lead", 0), 300)
+
+    # Draining the receiver's two seeded slots makes the same adjacent container
+    # accept both items again. It is an external drain, so the conservation
+    # window starts after this step.
+    fx.set(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], items={"copper": 0, "lead": 0})
+    filter_observation(fx, f"{prefix}.receiver-opened")
+
+
+def test_item_filter_change(fx):
+    """A lead filter stops old port copper immediately; clearing lets both kinds pass (task #31)."""
+    cache_copper_and_lead_with_blocked_receiver(fx, "item_filter_change")
+
+    # The first output cycle is the regression: before the fix the port still
+    # dumped its cached copper even though the filter was already lead.
+    fx.tick(1)
+    port, receiver = filter_observation(fx, "item_filter_change.first-output")
+    check("item_filter_change.next-output-rejects-old-copper", receiver.get("copper", 0), 0)
+    check("item_filter_change.next-output-allows-lead", receiver.get("lead", 0), 1)
+    check("item_filter_change.next-output-keeps-copper-in-port", port["items"].get("copper", 0), 10)
+    check("item_filter_change.next-output-lead-in-port", port["items"].get("lead", 0), 14)
+
+    # Five more cycles deliver one lead each (six in six ticks) while copper
+    # remains in the port; the old kind neither leaks nor starves the new one.
+    fx.tick(5)
+    port, receiver = filter_observation(fx, "item_filter_change.six-cycles")
+    check("item_filter_change.lead-rate-one-per-tick", receiver.get("lead", 0), 6)
+    check("item_filter_change.copper-retained-six-cycles", port["items"].get("copper", 0), 10)
+    check("item_filter_change.only-lead-delivered-six-cycles", receiver.get("copper", 0), 0)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
+    check("item_filter_change.no-new-supply-core-empty", core.get("copper", 0) + core.get("lead", 0), 0)
+
+    # Supply is now paused. Four more cycles are still governed by the lead
+    # filter before the filter is cleared.
+    fx.tick(4)
+    port, receiver = filter_observation(fx, "item_filter_change.supply-paused")
+    check("item_filter_change.paused-lead-rate", receiver.get("lead", 0), 10)
+    check("item_filter_change.paused-copper-stays", port["items"].get("copper", 0), 10)
+    check("item_filter_change.paused-lead-port", port["items"].get("lead", 0), 5)
+    check("item_filter_change.paused-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
+    check("item_filter_change.paused-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
+
+    # The fixture can configure a named item but has no UI clear action; setting
+    # the live filter field to None establishes the same unfiltered state that
+    # configClear produces. Both cached kinds must then be pushed again.
+    fx.set(OUTPUT[0], OUTPUT[1], fields={"filter": None})
+    check(
+        "item_filter_change.filter-cleared",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        None,
+    )
+    fx.tick(3)
+    port, receiver = filter_observation(fx, "item_filter_change.filter-cleared-three-cycles")
+    check("item_filter_change.clear-allows-copper", receiver.get("copper", 0), 3)
+    check("item_filter_change.clear-allows-lead", receiver.get("lead", 0), 13)
+    check("item_filter_change.clear-copper-rate", port["items"].get("copper", 0), 7)
+    check("item_filter_change.clear-lead-rate", port["items"].get("lead", 0), 2)
+    check("item_filter_change.clear-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
+    check("item_filter_change.clear-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
+
+    fx.tick(8)
+    port, receiver = filter_observation(fx, "item_filter_change.unfiltered-drained")
+    check("item_filter_change.unfiltered-port-empty", port["itemsTotal"], 0)
+    check("item_filter_change.unfiltered-all-copper", receiver.get("copper", 0), 10)
+    check("item_filter_change.unfiltered-all-lead", receiver.get("lead", 0), 15)
+
+
+def test_item_filter_switch_back(fx):
+    """Switching lead back to copper resumes only copper output (task #31 control)."""
+    cache_copper_and_lead_with_blocked_receiver(fx, "item_filter_switch_back")
+
+    # With the receiver open and the filter still lead, eight cycles deliver
+    # eight lead; seven lead and all ten copper stay cached in the port.
+    fx.tick(8)
+    port, receiver = filter_observation(fx, "item_filter_switch_back.lead-eight-cycles")
+    check("item_filter_switch_back.before-switch-lead", receiver.get("lead", 0), 8)
+    check("item_filter_switch_back.before-switch-no-copper", receiver.get("copper", 0), 0)
+    check("item_filter_switch_back.before-switch-copper-port", port["items"].get("copper", 0), 10)
+    check("item_filter_switch_back.before-switch-lead-port", port["items"].get("lead", 0), 7)
+
+    fx.config(OUTPUT[0], OUTPUT[1], "copper")
+    check(
+        "item_filter_switch_back.filter-is-copper",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        "copper",
+    )
+    fx.tick(1)
+    port, receiver = filter_observation(fx, "item_filter_switch_back.copper-first-output")
+    check("item_filter_switch_back.next-output-copper", receiver.get("copper", 0), 1)
+    check("item_filter_switch_back.next-output-lead-stays", receiver.get("lead", 0), 8)
+    check("item_filter_switch_back.next-output-keeps-lead-in-port", port["items"].get("lead", 0), 7)
+
+    fx.tick(2)
+    port, receiver = filter_observation(fx, "item_filter_switch_back.copper-three-cycles")
+    check("item_filter_switch_back.copper-continues", receiver.get("copper", 0), 3)
+    check("item_filter_switch_back.copper-rate", port["items"].get("copper", 0), 7)
+    check("item_filter_switch_back.lead-remains-cached", port["items"].get("lead", 0), 7)
+    check("item_filter_switch_back.lead-not-pushed", receiver.get("lead", 0), 8)
+    check("item_filter_switch_back.total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
+    check("item_filter_switch_back.total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
 
 
 def test_all_four_ingredients(fx):
@@ -639,4 +797,3 @@ def test_item_supply_conservation(fx):
     b = held(fx, SUPPLY_PRESS_B, "copper")
     print(f"OBS item_supply.conservation port={port} core={core} a={a} b={b}")
     check("item_supply.conserved", port + core + a + b, 20)
-
