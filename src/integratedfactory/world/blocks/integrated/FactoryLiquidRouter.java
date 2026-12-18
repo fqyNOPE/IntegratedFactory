@@ -33,9 +33,13 @@ import static mindustry.Vars.*;
  * fill it; when that kind is full the liquid stays in the factory.</li>
  * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves up to five units
  * of every held liquid per output port per tick out of the core cache, but only
- * into a port whose filter names that liquid. A liquid no port accepts stays in
- * the core, which is what makes the filtered ports a whitelist instead of a
- * sink; an unconfigured liquid output port accepts nothing at all.</li>
+ * into a port whose filter names that liquid and only while the live core stock
+ * of that liquid is at least half of the core's per-liquid capacity
+ * ({@code liquidCapacity * 0.5f}, 250). The check is made afresh before each
+ * move: one move from exactly 250 leaves 245, so no later port of the same tick
+ * can take that liquid. A liquid no port accepts, or one below the threshold,
+ * stays in the core, which is what makes the filtered ports a whitelist instead
+ * of a sink; an unconfigured liquid output port accepts nothing at all.</li>
  * <li>Nothing here pushes liquid out of the structure. A liquid output port
  * does that itself, in its own {@code updateTile()}.</li>
  * </ul>
@@ -152,10 +156,11 @@ public class FactoryLiquidRouter{
     }
 
     /**
-     * Moves up to one tick's worth of every held liquid per output port out of
-     * the core cache. Only a port whose filter names the liquid accepts it; an
-     * unconfigured port accepts nothing, so a liquid no port names waits in the
-     * core.
+     * Moves up to one tick's worth of every eligible liquid per output port out
+     * of the core cache. A liquid is eligible only while its live core stock is
+     * at least half of its per-liquid capacity. Only a port whose filter names
+     * the liquid accepts it; an unconfigured port accepts nothing, so a liquid
+     * no port names, or one below the threshold, waits in the core.
      */
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -214,10 +219,20 @@ public class FactoryLiquidRouter{
         TransferFx.collectLiquid(core, factory, liquid.color);
     }
 
-    /** Moves up to one tick's worth from the core cache into the port, if its filter accepts it. */
+    /**
+     * Moves up to one tick's worth from the core cache into the port, if its
+     * filter accepts it and the core still holds at least half of that liquid's
+     * per-liquid capacity. The stock is read again for every move, so a move
+     * that leaves the core below the threshold stops the remaining ports of
+     * this tick.
+     */
     private static boolean push(FactoryCore.FactoryCoreBuild core, LiquidOutputPort.LiquidOutputPortBuild port, Liquid liquid){
         //Membership does not imply team ownership.
         if(port.team != core.team) return false;
+        //only a liquid at half of its own capacity may leave the core; the live
+        //read before every move is what stops the later ports once the stock
+        //has dropped below the threshold
+        if(core.liquids.get(liquid) < core.block.liquidCapacity * 0.5f) return false;
         if(core.liquids.get(liquid) <= 0f) return false;
         if(!port.acceptLiquid(core, liquid)) return false;
 

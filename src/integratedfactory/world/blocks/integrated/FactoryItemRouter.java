@@ -32,11 +32,15 @@ import static mindustry.Vars.*;
  * {@link Separator} in the interior and moves what that factory holds into the
  * core cache, one item per output kind per tick. When that kind is full the
  * item stays in the factory.</li>
- * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of every
- * held kind per output port per tick out of the core cache: a port whose filter
- * names the item wins, an unfiltered port takes every item next. An item no port
- * accepts stays in the core, which is what makes the filtered ports a whitelist
- * instead of a sink.</li>
+ * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of
+ * every held kind per output port per tick out of the core cache, but only
+ * while the live core stock of that kind is at least half of the core's
+ * per-kind capacity ({@code itemCapacity / 2}, 100). A port whose filter names
+ * the item wins, an unfiltered port takes every item next. The check is made
+ * afresh before each move: one move from exactly 100 leaves 99, so no later
+ * port of the same tick can take that kind. An item no port accepts, or one
+ * below the threshold, stays in the core, which is what makes the filtered
+ * ports a whitelist instead of a sink.</li>
  * <li>Nothing here pushes items out of the structure. An item output port does
  * that itself, in its own {@code updateTile()}.</li>
  * </ul>
@@ -150,10 +154,12 @@ public class FactoryItemRouter{
     }
 
     /**
-     * Moves one item of every held kind per output port per tick out of the core
-     * cache. A filtered port only receives the item its filter names; an
-     * unfiltered port receives every item the core holds, each at its own rate.
-     * An item no port accepts waits in the core.
+     * Moves one item of every eligible kind per output port per tick out of the
+     * core cache. A kind is eligible only while its live core stock is at least
+     * half of its per-kind capacity. A filtered port only receives the item its
+     * filter names; an unfiltered port receives every eligible item, each at its
+     * own rate. An item no port accepts, or one below the threshold, waits in
+     * the core.
      */
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -212,10 +218,19 @@ public class FactoryItemRouter{
         return true;
     }
 
-    /** Moves one item from the core cache into the port, if that port's filter accepts it. */
+    /**
+     * Moves one item from the core cache into the port, if that port's filter
+     * accepts it and the core still holds at least half of the item's per-kind
+     * capacity. The stock is read again for every move, so a move that leaves
+     * the core below the threshold stops the remaining ports of this tick.
+     */
     private static boolean push(FactoryCore.FactoryCoreBuild core, ItemOutputPort.ItemOutputPortBuild port, Item item){
         //Membership does not imply team ownership.
         if(port.team != core.team) return false;
+        //only a kind at half of its own capacity may leave the core; the live
+        //read before every move is what stops the later ports once the stock
+        //has dropped below the threshold
+        if(core.items.get(item) < core.block.itemCapacity / 2) return false;
         if(core.items.get(item) <= 0) return false;
         if(!port.acceptItem(core, item)) return false;
 

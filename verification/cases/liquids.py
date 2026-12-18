@@ -1,4 +1,4 @@
-"""Liquid routing and output filtering of an integrated factory (tasks #8, #15, #26).
+"""Liquid routing and output filtering of an integrated factory (tasks #8, #15, #26, #35).
 
 A formed structure has one cache, the core, and this module observes each leg of
 the path from the game side:
@@ -16,6 +16,12 @@ the path from the game side:
   liquid (task #26). An unconfigured liquid output port accepts and pushes
   nothing;
 * the core cache holds 500 units of each liquid, not 500 units in total.
+* task #35: the core hands a liquid to a filtered output port only while its
+  own stock of that liquid is at least half of its 500-per-liquid capacity,
+  i.e. 250, re-checked before every move. From 250 five units move and the core
+  is at 245, so no other port may take that liquid in the same tick. A liquid
+  at 249 stays in the core even when a filtered port has room. The port's own
+  push of what it already holds does not depend on the core's stock.
 
 The sample factory is the vanilla ``electrolyzer``: 3x3, ``hasPower``,
 ``hasLiquids``, it consumes water 10/60 per tick and 1 power per tick, and it
@@ -243,7 +249,12 @@ def test_liquid_output_via_core(fx):
 
 
 def test_liquid_filter(fx):
-    """An ozone filter lets only ozone through; hydrogen waits in the core cache."""
+    """An ozone filter lets only ozone through; hydrogen waits in the core cache.
+
+    The core is seeded with 300 of each kind, so both are above the 250 gate:
+    only the ozone filter lets its liquid into the port, hydrogen stays in the
+    core because of the filter, not because of the gate.
+    """
     fx.reset(48, 48)
     place_and_scan(fx)
     check("liquid_filter.formed", core_state(fx)["formed"], True)
@@ -252,6 +263,7 @@ def test_liquid_filter(fx):
     fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
     check("liquid_filter.configured", port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"], OZONE)
 
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 300, HYDROGEN: 300})
     fx.tick(180)
 
     out = port_state(fx, OUTPUT)
@@ -403,7 +415,9 @@ def test_liquid_output_multi_two_ports(fx):
     fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
     fx.tick(1)
 
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    # ozone starts 50 above the 250 gate so five ticks of 5-unit moves are
+    # possible; hydrogen is at the gate but its only ports do not name it
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 300, HYDROGEN: 250})
     fx.tick(5)
 
     first = port_state(fx, OUTPUT)
@@ -425,7 +439,9 @@ def test_liquid_filtered_ports_control(fx):
     fx.config(second[0], second[1], HYDROGEN, kind="liquid")
     fx.tick(1)
 
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250, HYDROGEN: 250})
+    # 300 of each is 50 above the 250 gate: ten ticks of 5-unit moves fill both
+    # 50-per-kind ports and leave each core slot at 250
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 300, HYDROGEN: 300})
     fx.tick(10)
 
     ozone_port = port_state(fx, OUTPUT)
@@ -441,14 +457,14 @@ def test_liquid_filtered_ports_control(fx):
     check_close(
         "liquid_filtered_ports.core-kept",
         liquid(core, OZONE) + liquid(core, HYDROGEN),
-        400.0,
+        500.0,
         tolerance=0.05,
     )
     check_close(
         "liquid_filtered_ports.conserved",
         liquid(core, OZONE) + liquid(core, HYDROGEN)
         + liquid(ozone_port, OZONE) + liquid(hydrogen_port, HYDROGEN),
-        500.0,
+        600.0,
         tolerance=0.05,
     )
 
@@ -685,3 +701,310 @@ def test_headless_bars(fx):
     fx.place(x + 15, y + 15, SHELL)
     fx.tick(1)
     check_panel("restored")
+
+
+# task #35: the core only hands a liquid to a filtered output port once the core
+# itself holds half of its 500-per-liquid capacity. These cases observe the
+# 249/250 boundary, the internal consumer first, a port that already has stock,
+# and a 500-unit core with a port that fills, blocks and is drained again.
+LIQUID_GATE = 250
+
+# 10x10 structure: the 6x6 interior holds an electrolyzer (producer of ozone)
+# and a chemical combustion chamber (consumer of ozone), an ozone-filtered
+# liquid output port sits on the top band and a liquid tank touches it.
+LIQUID_INTERNAL_ORIGIN = (4, 4)
+LIQUID_INTERNAL_SIZE = 10
+LIQUID_INTERNAL_CORE = (4, 7)
+LIQUID_INTERNAL_PRODUCER = (7, 7)   # electrolyzer 3x3 centre, occupies 6..8 x 6..8
+LIQUID_INTERNAL_CONSUMER = (10, 10) # chamber 3x3 centre, occupies 9..11 x 9..11
+LIQUID_INTERNAL_OUTPUT = (9, 4)
+LIQUID_INTERNAL_TANK = (9, 2)
+
+
+def place_liquid_internal_structure(fx):
+    """Places the liquid producer, consumer, ozone-filtered port and tank."""
+    for dx in range(LIQUID_INTERNAL_SIZE):
+        for dy in range(LIQUID_INTERNAL_SIZE):
+            if dx < 2 or dy < 2 or dx >= LIQUID_INTERNAL_SIZE - 2 or dy >= LIQUID_INTERNAL_SIZE - 2:
+                fx.place(LIQUID_INTERNAL_ORIGIN[0] + dx, LIQUID_INTERNAL_ORIGIN[1] + dy, SHELL)
+    fx.place(LIQUID_INTERNAL_CORE[0], LIQUID_INTERNAL_CORE[1], CORE)
+    fx.place(LIQUID_INTERNAL_PRODUCER[0], LIQUID_INTERNAL_PRODUCER[1], ELECTROLYZER)
+    fx.place(LIQUID_INTERNAL_CONSUMER[0], LIQUID_INTERNAL_CONSUMER[1], CHAMBER)
+    fx.place(LIQUID_INTERNAL_OUTPUT[0], LIQUID_INTERNAL_OUTPUT[1], LIQUID_OUTPUT)
+    fx.config(LIQUID_INTERNAL_OUTPUT[0], LIQUID_INTERNAL_OUTPUT[1], OZONE, kind="liquid")
+    fx.place(LIQUID_INTERNAL_TANK[0], LIQUID_INTERNAL_TANK[1], LIQUID_TANK)
+    fx.tick(1)
+
+
+def liquid_internal_inventories(fx, label):
+    """Prints and returns the core, producer, consumer, port and tank ozone."""
+    core = fx.building(LIQUID_INTERNAL_CORE[0], LIQUID_INTERNAL_CORE[1])["liquids"]
+    producer = fx.building(LIQUID_INTERNAL_PRODUCER[0], LIQUID_INTERNAL_PRODUCER[1])["liquids"]
+    consumer = fx.building(LIQUID_INTERNAL_CONSUMER[0], LIQUID_INTERNAL_CONSUMER[1])["liquids"]
+    port = liquid(port_state(fx, LIQUID_INTERNAL_OUTPUT), OZONE)
+    tank = liquid(fx.building(LIQUID_INTERNAL_TANK[0], LIQUID_INTERNAL_TANK[1]), OZONE)
+    print(
+        f"OBS {label} core={core} producer={producer} factory={consumer} "
+        f"port_ozone={port} receiver_ozone={tank}"
+    )
+    return core, producer, consumer, port, tank
+
+
+def liquid_value(inventories, name):
+    """Returns one liquid amount from an already-read ``liquids`` snapshot."""
+    return inventories.get(name, 0.0)
+
+
+def test_liquid_output_threshold(fx):
+    """Liquids: 249 stay in the core, 250 moves five and a second port cannot take more.
+
+    The gate is half of the 500-unit per-liquid core capacity. The stock is
+    checked live before every move: 249 sends nothing through an ozone-filtered
+    port, 250 sends exactly five and leaves 245, and 255 can supply two
+    filtered ports in one tick, five each, before the core also lands on 245.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_threshold.formed", core_state(fx)["formed"], True)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 249})
+    fx.tick(1)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.below-249-port-empty", liquid(out, OZONE), 0.0)
+    check_close("liquid_threshold.below-249-core-kept", liquid(core, OZONE), 249.0)
+    fx.tick(5)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.below-249-still-port-empty", liquid(out, OZONE), 0.0)
+    check_close("liquid_threshold.below-249-still-core-kept", liquid(core, OZONE), 249.0)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+    fx.tick(1)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.at-250-port-five", liquid(out, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_threshold.at-250-core-245", liquid(core, OZONE), 245.0, tolerance=0.05)
+    fx.tick(3)
+    out = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.after-move-stops-port", liquid(out, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_threshold.after-move-stops-core", liquid(core, OZONE), 245.0, tolerance=0.05)
+
+    # two filtered ports, different liquids: 249 ozone does not open its port,
+    # while hydrogen at 250 opens only the hydrogen-filtered port
+    fx.reset(48, 48)
+    place_bare(fx)
+    second = INPUT
+    fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.config(second[0], second[1], OZONE, kind="liquid")
+    fx.config(OUTPUT[0], OUTPUT[1], HYDROGEN, kind="liquid")
+    fx.tick(1)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 249, HYDROGEN: 250})
+    fx.tick(1)
+    ozone_port = port_state(fx, second)
+    hydrogen_port = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.kind-ozone-stays", liquid(core, OZONE), 249.0, tolerance=0.05)
+    check_close("liquid_threshold.kind-ozone-port-empty", liquid(ozone_port, OZONE), 0.0, tolerance=0.05)
+    check_close("liquid_threshold.kind-hydrogen-moves", liquid(core, HYDROGEN), 245.0, tolerance=0.05)
+    check_close("liquid_threshold.kind-hydrogen-port-five", liquid(hydrogen_port, HYDROGEN), 5.0, tolerance=0.05)
+
+    # two ports both filtered to ozone contend: at 250 only the first gets five
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.config(second[0], second[1], OZONE, kind="liquid")
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.tick(1)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+    fx.tick(1)
+    first_port = port_state(fx, second)
+    second_port = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.contention-first-port-five", liquid(first_port, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_threshold.contention-second-port-idle", liquid(second_port, OZONE), 0.0, tolerance=0.05)
+    check_close("liquid_threshold.contention-core-245", liquid(core, OZONE), 245.0, tolerance=0.05)
+
+    # at 255 the first move leaves 250, so the second port may also take five;
+    # the core is then at 245 and a third port would have to wait
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.place(second[0], second[1], LIQUID_OUTPUT)
+    fx.config(second[0], second[1], OZONE, kind="liquid")
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.tick(1)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 255})
+    fx.tick(1)
+    first_port = port_state(fx, second)
+    second_port = port_state(fx, OUTPUT)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    check_close("liquid_threshold.above-255-first-port-five", liquid(first_port, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_threshold.above-255-second-port-five", liquid(second_port, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_threshold.above-255-core-245", liquid(core, OZONE), 245.0, tolerance=0.05)
+
+
+def test_liquid_output_internal_first(fx):
+    """Liquids: an interior consumer takes its five units before the output port.
+
+    The chemical combustion chamber consumes ozone and the electrolyzer produces
+    ozone. With the core at exactly 250 the chamber takes five first, leaving
+    245, so the ozone-filtered port gets nothing. With five ozone already in the
+    producer, the feed still happens first (250 -> 245), the collect step then
+    adds those five (245 -> 250), and only then may the route step hand five to
+    the port (250 -> 245). The port pushes to the tank in the same tick and the
+    tank hands half back, so the five units end up split 2.5/2.5.
+    """
+    fx.reset(48, 48)
+    place_liquid_internal_structure(fx)
+    check("liquid_internal.no-surplus-formed", core_state(fx)["formed"], True)
+
+    fx.set(LIQUID_INTERNAL_CORE[0], LIQUID_INTERNAL_CORE[1], liquids={OZONE: 250})
+    fx.tick(1)
+    core, producer, consumer, port, tank = liquid_internal_inventories(fx, "liquid_internal.no-surplus.tick1")
+    check_close("liquid_internal.no-surplus-factory-first", liquid_value(consumer, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-core-after-feed", liquid_value(core, OZONE), 245.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-producer", liquid_value(producer, OZONE), 0.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-port", port, 0.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-receiver", tank, 0.0, tolerance=0.05)
+
+    fx.tick(1)
+    core, producer, consumer, port, tank = liquid_internal_inventories(fx, "liquid_internal.no-surplus.tick2")
+    check_close("liquid_internal.no-surplus-factory-keeps-taking", liquid_value(consumer, OZONE), 10.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-core-keeps-feeding", liquid_value(core, OZONE), 240.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-port-stays-empty", port, 0.0, tolerance=0.05)
+    check_close("liquid_internal.no-surplus-receiver-stays-empty", tank, 0.0, tolerance=0.05)
+
+    fx.reset(48, 48)
+    place_liquid_internal_structure(fx)
+    check("liquid_internal.surplus-formed", core_state(fx)["formed"], True)
+    fx.set(LIQUID_INTERNAL_CORE[0], LIQUID_INTERNAL_CORE[1], liquids={OZONE: 250})
+    # one tick's worth of liquid already in the producer; the craft itself is
+    # not what this case observes, the collect step is
+    fx.set(LIQUID_INTERNAL_PRODUCER[0], LIQUID_INTERNAL_PRODUCER[1], liquids={OZONE: 5})
+    fx.tick(1)
+    core, producer, consumer, port, tank = liquid_internal_inventories(fx, "liquid_internal.surplus.tick1")
+    check_close("liquid_internal.surplus-factory-first", liquid_value(consumer, OZONE), 5.0, tolerance=0.05)
+    check_close("liquid_internal.surplus-core-after-feed-and-collect", liquid_value(core, OZONE), 245.0, tolerance=0.05)
+    check_close("liquid_internal.surplus-producer-drained", liquid_value(producer, OZONE), 0.0, tolerance=0.05)
+    # the port pushes to the tank in the same tick and the tank hands half back,
+    # so the five units are split evenly between the two
+    check_close("liquid_internal.surplus-port", port, 2.5, tolerance=0.05)
+    check_close("liquid_internal.surplus-receiver", tank, 2.5, tolerance=0.05)
+    check_close(
+        "liquid_internal.surplus-conserved",
+        liquid_value(core, OZONE) + liquid_value(producer, OZONE) + liquid_value(consumer, OZONE) + port + tank,
+        255.0,
+        tolerance=0.05,
+    )
+
+    fx.tick(1)
+    core, producer, consumer, port, tank = liquid_internal_inventories(fx, "liquid_internal.surplus.tick2")
+    check_close("liquid_internal.surplus-factory-keeps-taking", liquid_value(consumer, OZONE), 10.0, tolerance=0.05)
+    check_close("liquid_internal.surplus-core-keeps-feeding", liquid_value(core, OZONE), 240.0, tolerance=0.05)
+    check_close("liquid_internal.surplus-port-steady", port, 2.5, tolerance=0.05)
+    check_close("liquid_internal.surplus-receiver-steady", tank, 2.5, tolerance=0.05)
+    check_close(
+        "liquid_internal.surplus-conserved-later",
+        liquid_value(core, OZONE) + liquid_value(producer, OZONE) + liquid_value(consumer, OZONE) + port + tank,
+        255.0,
+        tolerance=0.05,
+    )
+
+
+def test_liquid_output_port_stock_below_threshold(fx):
+    """Liquids: a port's cached liquid keeps pushing while the core is below 250.
+
+    The port starts with 50 ozone against a tank and the core with 249. Ten
+    ticks push 25 on to the tank at the old five-per-tick rate (the tank hands
+    half back and 25 stays in the port) with no help from the core. Raising the
+    core to 250 lets five new units in and the core is at 245; the port and the
+    tank share those five (25/30 after that tick). The next tick the port still
+    sends five on to the tank (20/35) while the core stays at 245 below the gate.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_port_stock.formed", core_state(fx)["formed"], True)
+    # the tank sits on lower tile rows than the port, so its own dump runs
+    # before the port's push in the same tick
+    fx.place(TANK_ANCHOR[0], TANK_ANCHOR[1], LIQUID_TANK)
+    fx.tick(1)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+    fx.set(OUTPUT[0], OUTPUT[1], liquids={OZONE: PUSH_START})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 249})
+    fx.tick(PUSH_TICKS)
+
+    pushed = liquid(fx.building(TANK_ANCHOR[0], TANK_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    print(f"OBS liquid_port_stock.after10 tank={pushed} port={port} core={core}")
+    check_close("liquid_port_stock.pushed-while-core-below", pushed, 25.0, tolerance=0.05)
+    check_close("liquid_port_stock.port-kept-while-core-below", port, 25.0, tolerance=0.05)
+    check_close("liquid_port_stock.conserved-while-core-below", pushed + port, 50.0, tolerance=0.05)
+    check_close("liquid_port_stock.core-not-sent", core, 249.0, tolerance=0.05)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 250})
+    fx.tick(1)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    pushed = liquid(fx.building(TANK_ANCHOR[0], TANK_ANCHOR[1]), OZONE)
+    print(f"OBS liquid_port_stock.after-gate-tick1 tank={pushed} port={port} core={core}")
+    check_close("liquid_port_stock.core-resumes-at-gate", core, 245.0, tolerance=0.05)
+    check_close("liquid_port_stock.port-kept-after-gate", port, 25.0, tolerance=0.05)
+    check_close("liquid_port_stock.receiver-after-gate", pushed, 30.0, tolerance=0.05)
+    check_close("liquid_port_stock.conserved-after-gate", core + port + pushed, 300.0, tolerance=0.05)
+
+    fx.tick(1)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    pushed = liquid(fx.building(TANK_ANCHOR[0], TANK_ANCHOR[1]), OZONE)
+    print(f"OBS liquid_port_stock.after-gate-tick2 tank={pushed} port={port} core={core}")
+    check_close("liquid_port_stock.receiver-gets-after-gate", pushed, 35.0, tolerance=0.05)
+    check_close("liquid_port_stock.port-sends-on-while-core-below", port, 20.0, tolerance=0.05)
+    check_close("liquid_port_stock.core-below-gate-again", core, 245.0, tolerance=0.05)
+
+
+def test_liquid_output_core_full_and_blocked_recovery(fx):
+    """Liquids: a 500-unit core, a full port and recovery by draining the port.
+
+    The core starts full at 500 and fills the 50-unit port in ten ticks, leaving
+    450. The full port blocks further moves. Each external drain of the port lets
+    the core refill it by 50 more; after four drains the core is at 250. The next
+    drain is the boundary: five units cross to 245 and then the gate stops the
+    route, so the port holds five and the remaining core stock is 245.
+    """
+    fx.reset(48, 48)
+    place_bare(fx)
+    check("liquid_core_full.formed", core_state(fx)["formed"], True)
+    fx.config(OUTPUT[0], OUTPUT[1], OZONE, kind="liquid")
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={OZONE: 500})
+    fx.tick(10)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    check_close("liquid_core_full.max-port-full", port, 50.0, tolerance=0.05)
+    check_close("liquid_core_full.max-core-kept", core, 450.0, tolerance=0.05)
+    check_close("liquid_core_full.max-conserved", core + port, 500.0, tolerance=0.05)
+
+    fx.tick(5)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    check_close("liquid_core_full.blocked-port-stays-full", port, 50.0, tolerance=0.05)
+    check_close("liquid_core_full.blocked-core-stays", core, 450.0, tolerance=0.05)
+
+    for _ in range(4):
+        fx.set(OUTPUT[0], OUTPUT[1], liquids={OZONE: 0})
+        fx.tick(10)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    check_close("liquid_core_full.after-four-drains-core", core, 250.0, tolerance=0.05)
+    check_close("liquid_core_full.after-four-drains-port", port, 50.0, tolerance=0.05)
+
+    fx.set(OUTPUT[0], OUTPUT[1], liquids={OZONE: 0})
+    fx.tick(10)
+    core = liquid(fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1]), OZONE)
+    port = liquid(port_state(fx, OUTPUT), OZONE)
+    check_close("liquid_core_full.gate-stop-core", core, 245.0, tolerance=0.05)
+    check_close("liquid_core_full.gate-stop-port", port, 5.0, tolerance=0.05)
+    check_close("liquid_core_full.gate-stop-conserved", core + port, 250.0, tolerance=0.05)

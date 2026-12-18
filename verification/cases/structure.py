@@ -259,6 +259,12 @@ ENEMY = "crux"
 ITEM_DEMAND = "surge-smelter"   # 3x3, consumes copper/lead/titanium/silicon
 ITEM_SUPPLY = "graphite-press"  # 2x2, produces graphite from coal
 LIQUID_FACTORY = "electrolyzer" # 3x3, consumes water, produces ozone/hydrogen
+# task #35: the core only hands a kind to an output port while it holds half of
+# its per-kind capacity. These stock levels are exactly at that gate, so one
+# move (one item or five liquid) must happen on the same-team tick and none
+# while the port belongs to the enemy team.
+ITEM_OUTPUT_STOCK = 100
+LIQUID_OUTPUT_STOCK = 250
 
 COPPER = "copper"
 GRAPHITE = "graphite"
@@ -387,23 +393,23 @@ def test_team_core_to_item_output(fx):
     _place_team_structure(fx, ports=(((5, 0), ITEM_OUTPUT),))
     check("structure.team.item-output.base-team", fx.building(*TEAM_ITEM_OUTPUT)["team"], TEAM)
 
-    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.set(*TEAM_CORE, items={COPPER: ITEM_OUTPUT_STOCK})
     fx.tick(1)
-    check("structure.team.item-output.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-output.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 1)
     check("structure.team.item-output.same-team-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
 
-    fx.set(*TEAM_CORE, items={COPPER: 10})
+    fx.set(*TEAM_CORE, items={COPPER: ITEM_OUTPUT_STOCK})
     fx.set(*TEAM_ITEM_OUTPUT, items={COPPER: 0})
     _switch_team(fx, TEAM_ITEM_OUTPUT, ENEMY)
     check("structure.team.item-output.enemy-team", fx.building(*TEAM_ITEM_OUTPUT)["team"], ENEMY)
     fx.tick(1)
     check("structure.team.item-output.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
-    check("structure.team.item-output.enemy-core", _item(fx.building(*TEAM_CORE), COPPER), 10)
+    check("structure.team.item-output.enemy-core", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK)
     check("structure.team.item-output.enemy-port", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 0)
 
     _switch_team(fx, TEAM_ITEM_OUTPUT, TEAM)
     fx.tick(1)
-    check("structure.team.item-output.restored-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
+    check("structure.team.item-output.restored-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 1)
     check("structure.team.item-output.restored-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
 
 
@@ -491,23 +497,26 @@ def test_team_core_to_liquid_output(fx):
     fx.config(TEAM_LIQUID_OUTPUT[0], TEAM_LIQUID_OUTPUT[1], WATER, kind="liquid")
     check("structure.team.liquid-output.base-team", fx.building(*TEAM_LIQUID_OUTPUT)["team"], TEAM)
 
-    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.set(*TEAM_CORE, liquids={WATER: LIQUID_OUTPUT_STOCK})
     fx.tick(1)
-    check_close("structure.team.liquid-output.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-output.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER),
+                LIQUID_OUTPUT_STOCK - 5.0)
     check_close("structure.team.liquid-output.same-team-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
 
-    fx.set(*TEAM_CORE, liquids={WATER: 20})
+    fx.set(*TEAM_CORE, liquids={WATER: LIQUID_OUTPUT_STOCK})
     fx.set(*TEAM_LIQUID_OUTPUT, liquids={WATER: 0})
     _switch_team(fx, TEAM_LIQUID_OUTPUT, ENEMY)
     check("structure.team.liquid-output.enemy-team", fx.building(*TEAM_LIQUID_OUTPUT)["team"], ENEMY)
     fx.tick(1)
     check("structure.team.liquid-output.enemy-still-formed", core_state(fx, TEAM_CORE)["formed"], True)
-    check_close("structure.team.liquid-output.enemy-core", _fluid(fx.building(*TEAM_CORE), WATER), 20.0)
+    check_close("structure.team.liquid-output.enemy-core", _fluid(fx.building(*TEAM_CORE), WATER),
+                float(LIQUID_OUTPUT_STOCK))
     check_close("structure.team.liquid-output.enemy-port", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 0.0)
 
     _switch_team(fx, TEAM_LIQUID_OUTPUT, TEAM)
     fx.tick(1)
-    check_close("structure.team.liquid-output.restored-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
+    check_close("structure.team.liquid-output.restored-out", _fluid(fx.building(*TEAM_CORE), WATER),
+                LIQUID_OUTPUT_STOCK - 5.0)
     check_close("structure.team.liquid-output.restored-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
 
 
