@@ -5,6 +5,7 @@ import mindustry.gen.Building;
 import mindustry.type.*;
 import mindustry.world.Tile;
 import mindustry.world.blocks.production.GenericCrafter;
+import mindustry.world.blocks.production.Separator;
 
 import static mindustry.Vars.*;
 
@@ -27,8 +28,9 @@ import static mindustry.Vars.*;
  * still accepts it. An item no factory wants waits in the core.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputItems} (or the single {@code outputItem}) of every
- * {@link GenericCrafter} in the interior and moves what that factory holds into
- * the core cache, one item per output kind per tick. When that kind is full the
+ * {@link GenericCrafter} and the weighted {@code results} of every
+ * {@link Separator} in the interior and moves what that factory holds into the
+ * core cache, one item per output kind per tick. When that kind is full the
  * item stays in the factory.</li>
  * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of every
  * held kind per output port per tick out of the core cache: a port whose filter
@@ -114,19 +116,35 @@ public class FactoryItemRouter{
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
         Seq<Building> factories = core.routingInterior;
+        ObjectSet<Item> seen = new ObjectSet<>();
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
             if(factory.team != core.team) continue;
-            if(!(factory.block instanceof GenericCrafter crafter) || factory.items == null) continue;
+            if(factory.items == null) continue;
 
-            if(crafter.outputItems != null){
-                //one item per output kind per tick: a successful kind must not
-                //starve the kinds behind it
-                for(ItemStack output : crafter.outputItems){
-                    collect(core, factory, output.item);
+            if(factory.block instanceof GenericCrafter crafter){
+                if(crafter.outputItems != null){
+                    //one item per output kind per tick: a successful kind must not
+                    //starve the kinds behind it
+                    for(ItemStack output : crafter.outputItems){
+                        collect(core, factory, output.item);
+                    }
+                }else if(crafter.outputItem != null){
+                    collect(core, factory, crafter.outputItem.item);
                 }
-            }else if(crafter.outputItem != null){
-                collect(core, factory, crafter.outputItem.item);
+            }else if(factory.block instanceof Separator separator){
+                //results is a weighted table of possible products, not an
+                //inventory: only kinds the recipe actually placed in the factory
+                //are collected, and only once per kind per tick. Input items such
+                //as a disassembler's scrap are not in this table and never move.
+                seen.clear();
+                if(separator.results != null){
+                    for(ItemStack result : separator.results){
+                        if(seen.add(result.item)){
+                            collect(core, factory, result.item);
+                        }
+                    }
+                }
             }
         }
     }

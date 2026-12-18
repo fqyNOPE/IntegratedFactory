@@ -1,4 +1,4 @@
-"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26, #31).
+"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26, #31, #34).
 
 A formed structure has one cache, the core, and this module observes each leg of
 the path from the game side:
@@ -14,6 +14,10 @@ the path from the game side:
   whitelist, including for items already cached in the port when the filter
   changes;
 * the core cache holds 200 of each item, not 200 items in total.
+* vanilla ``separator`` and ``disassembler`` blocks pick one result of their
+  weighted ``results`` table when a craft completes; the core collects those
+  real products from the factory inventory into its cache, never the input
+  items, and the existing output port rules send them on.
 
 The sample factory is the vanilla ``surge-smelter``: 3x3, ``hasPower``, it
 consumes copper 3, lead 4, titanium 2 and silicon 3 per craft and produces one
@@ -797,3 +801,291 @@ def test_item_supply_conservation(fx):
     b = held(fx, SUPPLY_PRESS_B, "copper")
     print(f"OBS item_supply.conservation port={port} core={core} a={a} b={b}")
     check("item_supply.conserved", port + core + a + b, 20)
+
+
+# task #34: vanilla probabilistic production inside the same formed structure.
+# The separator is a 2x2 block in the 4x4 interior; the disassembler is the 3x3
+# block that inherits Separator. Both are powered through the core's merged graph
+# and fed with slag directly, then their recipes really complete from the game's
+# own weighted results table. The seeds are fixed so the observed products and
+# their counts are reproducible.
+SEPARATOR = "separator"
+DISASSEMBLER = "disassembler"
+SEPARATOR_ANCHOR = (7, 8)
+DISASSEMBLER_ANCHOR = (7, 7)
+SEPARATOR_SEED = 12345
+DISASSEMBLER_SEED = 12345
+SEPARATOR_SLAG = 30
+DISASSEMBLER_SLAG = 30
+SEPARATOR_CRAFTS = 12
+DISASSEMBLER_CRAFTS = 12
+# crafted at 35 ticks each: the 12th craft lands on tick 420
+SEPARATOR_TICKS = 430
+# crafted at 15 ticks each: the 12th craft lands on tick 180
+DISASSEMBLER_TICKS = 186
+# first 12 outputs of the separator's results [copper 5, lead 3, graphite 2,
+# titanium 2] with seed 12345: lead, copper, copper, copper, copper, graphite,
+# copper, lead, lead, lead, titanium, copper
+SEPARATOR_RESULTS = {"copper": 6, "lead": 4, "graphite": 1, "titanium": 1}
+# first 12 outputs of the disassembler's results [sand 2, graphite 1, titanium 1,
+# thorium 1] with seed 12345
+DISASSEMBLER_RESULTS = {"sand": 5, "graphite": 3, "titanium": 2, "thorium": 2}
+
+
+def place_factory_structure(fx, anchor, block, output=False, output_filter=None):
+    """Places the 8x8 frame with one probabilistic factory and hand-fed slag."""
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], POWER_SOURCE)
+    if output:
+        fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
+        if output_filter is not None:
+            fx.config(OUTPUT[0], OUTPUT[1], output_filter)
+        fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    fx.place(anchor[0], anchor[1], block)
+    fx.tick(1)
+
+
+def factory_inventories(fx, label, anchor, with_output=False):
+    """Prints and returns the factory, core, port and receiver inventories."""
+    factory = fx.building(anchor[0], anchor[1])
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    port = port_state(fx, OUTPUT) if with_output else None
+    receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1]) if with_output else None
+    print(
+        f"OBS {label} factory={factory['items']} core={core['items']} "
+        f"port={None if port is None else port['items']} "
+        f"receiver={None if receiver is None else receiver['items']}"
+    )
+    return factory, core, port, receiver
+
+
+def test_separator_collects_products_without_output_port(fx):
+    """Separator products enter the core even with no item output port (task #34)."""
+    fx.reset(48, 48)
+    place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=False)
+    check("separator_no_output.formed", core_state(fx)["formed"], True)
+
+    fx.set(
+        SEPARATOR_ANCHOR[0],
+        SEPARATOR_ANCHOR[1],
+        liquids={"slag": SEPARATOR_SLAG},
+        fields={"seed": SEPARATOR_SEED},
+    )
+    # The first craft of this fixed seed is lead: it must first exist in the
+    # separator, then be collected by the core on the next tick.
+    fx.tick(35)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(f"OBS separator_no_output.after-craft-1 factory={factory['items']} core={core['items']}")
+    check("separator_no_output.first-craft", factory["items"].get("lead", 0), 1)
+    check("separator_no_output.first-craft-seed", factory["fields"]["seed"], SEPARATOR_SEED + 1)
+    check("separator_no_output.first-craft-core-before-collect", core["itemsTotal"], 0)
+
+    fx.tick(1)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(f"OBS separator_no_output.after-collect-1 factory={factory['items']} core={core['items']}")
+    check("separator_no_output.first-product-into-core", core["items"].get("lead", 0), 1)
+    check("separator_no_output.first-product-left-factory", factory["itemsTotal"], 0)
+
+    fx.tick(SEPARATOR_TICKS - 36)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    factory_inventories(fx, "separator_no_output.all-crafts", SEPARATOR_ANCHOR)
+    check("separator_no_output.seed-after-crafts", factory["fields"]["seed"], SEPARATOR_SEED + SEPARATOR_CRAFTS)
+    for item, amount in SEPARATOR_RESULTS.items():
+        check(f"separator_no_output.core-{item}", core["items"].get(item, 0), amount)
+    check("separator_no_output.factory-empty", factory["itemsTotal"], 0)
+    check("separator_no_output.core-only-products", sorted(core["items"]), sorted(SEPARATOR_RESULTS))
+
+
+def test_separator_collects_products_with_unfiltered_output_port(fx):
+    """All separator product kinds reach the core and an unfiltered port's receiver."""
+    fx.reset(48, 48)
+    place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True)
+    check("separator_unfiltered.formed", core_state(fx)["formed"], True)
+    check(
+        "separator_unfiltered.no-filter",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        None,
+    )
+
+    fx.set(
+        SEPARATOR_ANCHOR[0],
+        SEPARATOR_ANCHOR[1],
+        liquids={"slag": SEPARATOR_SLAG},
+        fields={"seed": SEPARATOR_SEED},
+    )
+    fx.tick(35)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1])
+    check("separator_unfiltered.first-craft", factory["items"].get("lead", 0), 1)
+    fx.tick(SEPARATOR_TICKS - 35)
+
+    factory, core, port, receiver = factory_inventories(
+        fx, "separator_unfiltered.all-crafts", SEPARATOR_ANCHOR, with_output=True
+    )
+    for item, amount in SEPARATOR_RESULTS.items():
+        check(f"separator_unfiltered.receiver-{item}", receiver["items"].get(item, 0), amount)
+    check("separator_unfiltered.core-empty", core["itemsTotal"], 0)
+    check("separator_unfiltered.port-empty", port["itemsTotal"], 0)
+    check("separator_unfiltered.factory-empty", factory["itemsTotal"], 0)
+    check("separator_unfiltered.receiver-only-products", sorted(receiver["items"]), sorted(SEPARATOR_RESULTS))
+
+
+def test_separator_filtered_output_port(fx):
+    """A filtered port carries only its item; clearing it lets the other products out."""
+    fx.reset(48, 48)
+    place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True, output_filter="lead")
+    check("separator_filtered.formed", core_state(fx)["formed"], True)
+    check(
+        "separator_filtered.filter-is-lead",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        "lead",
+    )
+
+    fx.set(
+        SEPARATOR_ANCHOR[0],
+        SEPARATOR_ANCHOR[1],
+        liquids={"slag": SEPARATOR_SLAG},
+        fields={"seed": SEPARATOR_SEED},
+    )
+    fx.tick(SEPARATOR_TICKS)
+
+    factory, core, port, receiver = factory_inventories(
+        fx, "separator_filtered.all-crafts", SEPARATOR_ANCHOR, with_output=True
+    )
+    check("separator_filtered.receiver-lead", receiver["items"].get("lead", 0), SEPARATOR_RESULTS["lead"])
+    for item in ("copper", "graphite", "titanium"):
+        check(f"separator_filtered.receiver-keeps-{item}", receiver["items"].get(item, 0), 0)
+        check(f"separator_filtered.core-{item}", core["items"].get(item, 0), SEPARATOR_RESULTS[item])
+    check("separator_filtered.core-lead", core["items"].get("lead", 0), 0)
+    check("separator_filtered.port-lead-drained", port["items"].get("lead", 0), 0)
+    check("separator_filtered.factory-empty", factory["itemsTotal"], 0)
+
+    # Clearing the whitelist lets the products that waited in the core travel
+    # through the same port to the receiver.
+    fx.set(OUTPUT[0], OUTPUT[1], fields={"filter": None})
+    check(
+        "separator_filtered.filter-cleared",
+        port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
+        None,
+    )
+    fx.tick(30)
+    factory, core, port, receiver = factory_inventories(
+        fx, "separator_filtered.cleared", SEPARATOR_ANCHOR, with_output=True
+    )
+    for item, amount in SEPARATOR_RESULTS.items():
+        check(f"separator_filtered.cleared-receiver-{item}", receiver["items"].get(item, 0), amount)
+    check("separator_filtered.cleared-core-empty", core["itemsTotal"], 0)
+    check("separator_filtered.cleared-port-empty", port["itemsTotal"], 0)
+    check("separator_filtered.cleared-factory-empty", factory["itemsTotal"], 0)
+
+
+def test_separator_capacity_and_rate(fx):
+    """Full core keeps products in the separator; freeing room collects one per tick."""
+    fx.reset(48, 48)
+    place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=False)
+    check("separator_capacity.formed", core_state(fx)["formed"], True)
+
+    # The core is full for the two product kinds the first three crafts make;
+    # the products themselves still come from the vanilla random recipe.
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 200, "lead": 200})
+    fx.set(
+        SEPARATOR_ANCHOR[0],
+        SEPARATOR_ANCHOR[1],
+        liquids={"slag": SEPARATOR_SLAG},
+        fields={"seed": SEPARATOR_SEED},
+    )
+    fx.tick(105)
+
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(
+        f"OBS separator_capacity.core-full factory={factory['items']} core={core['items']}"
+    )
+    check("separator_capacity.three-crafts", factory["fields"]["seed"], SEPARATOR_SEED + 3)
+    check("separator_capacity.lead-stays-in-factory", factory["items"].get("lead", 0), 1)
+    check("separator_capacity.copper-stays-in-factory", factory["items"].get("copper", 0), 2)
+    check("separator_capacity.core-copper-stays-full", core["items"].get("copper", 0), 200)
+    check("separator_capacity.core-lead-stays-full", core["items"].get("lead", 0), 200)
+
+    # Free exactly two copper slots in the core. One item has to move on each
+    # tick; lead stays put because its slot is still full.
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 198})
+    fx.tick(1)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(
+        f"OBS separator_capacity.after-one-tick factory={factory['items']} core={core['items']}"
+    )
+    check("separator_capacity.one-collected-per-tick", core["items"].get("copper", 0), 199)
+    check("separator_capacity.factory-copper-after-one", factory["items"].get("copper", 0), 1)
+    check("separator_capacity.copper-conserved-first", core["items"].get("copper", 0) + factory["items"].get("copper", 0), 200)
+    check("separator_capacity.lead-still-in-factory", factory["items"].get("lead", 0), 1)
+    check("separator_capacity.core-lead-still-full", core["items"].get("lead", 0), 200)
+
+    fx.tick(1)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(
+        f"OBS separator_capacity.after-two-ticks factory={factory['items']} core={core['items']}"
+    )
+    check("separator_capacity.second-collected", core["items"].get("copper", 0), 200)
+    check("separator_capacity.factory-copper-empty", factory["items"].get("copper", 0), 0)
+    check("separator_capacity.copper-conserved-second", core["items"].get("copper", 0) + factory["items"].get("copper", 0), 200)
+    check("separator_capacity.seed-unchanged-by-collection", factory["fields"]["seed"], SEPARATOR_SEED + 3)
+    check("separator_capacity.only-input-and-full-left", factory["itemsTotal"], 1)
+
+
+def test_disassembler_collects_all_products(fx):
+    """The 3x3 disassembler's products reach the core and an output port, not its scrap."""
+    fx.reset(48, 48)
+    place_factory_structure(fx, DISASSEMBLER_ANCHOR, DISASSEMBLER, output=False)
+    check("disassembler.formed", core_state(fx)["formed"], True)
+
+    # scrap is the real item input and coal is an unrelated non-product item held
+    # by the factory: neither may be collected as an output.
+    fx.set(
+        DISASSEMBLER_ANCHOR[0],
+        DISASSEMBLER_ANCHOR[1],
+        items={"scrap": 20, "coal": 2},
+        liquids={"slag": DISASSEMBLER_SLAG},
+        fields={"seed": DISASSEMBLER_SEED},
+    )
+    fx.tick(DISASSEMBLER_TICKS)
+    factory = fx.building(DISASSEMBLER_ANCHOR[0], DISASSEMBLER_ANCHOR[1], fields=("seed",))
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    print(f"OBS disassembler.after-crafts factory={factory['items']} core={core['items']}")
+    check("disassembler.seed-after-crafts", factory["fields"]["seed"], DISASSEMBLER_SEED + DISASSEMBLER_CRAFTS)
+    for item, amount in DISASSEMBLER_RESULTS.items():
+        check(f"disassembler.core-{item}", core["items"].get(item, 0), amount)
+    check("disassembler.core-no-scrap", core["items"].get("scrap", 0), 0)
+    check("disassembler.core-no-coal", core["items"].get("coal", 0), 0)
+    check("disassembler.core-only-products", sorted(core["items"]), sorted(DISASSEMBLER_RESULTS))
+    check("disassembler.scrap-kept", factory["items"].get("scrap", 0), 8)
+    check("disassembler.coal-kept", factory["items"].get("coal", 0), 2)
+
+    # Stop further crafting so this second phase observes only the existing
+    # products being routed through the port to the adjacent container.
+    fx.set(DISASSEMBLER_ANCHOR[0], DISASSEMBLER_ANCHOR[1], items={"scrap": 0})
+    fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
+    fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    fx.tick(1)
+    check("disassembler.output-formed", core_state(fx)["formed"], True)
+    fx.tick(30)
+    factory, core, port, receiver = factory_inventories(
+        fx, "disassembler.output", DISASSEMBLER_ANCHOR, with_output=True
+    )
+    for item, amount in DISASSEMBLER_RESULTS.items():
+        check(f"disassembler.receiver-{item}", receiver["items"].get(item, 0), amount)
+    check("disassembler.receiver-no-scrap", receiver["items"].get("scrap", 0), 0)
+    check("disassembler.receiver-no-coal", receiver["items"].get("coal", 0), 0)
+    check("disassembler.receiver-only-products", sorted(receiver["items"]), sorted(DISASSEMBLER_RESULTS))
+    check("disassembler.routed-core-empty", core["itemsTotal"], 0)
+    check("disassembler.routed-port-empty", port["itemsTotal"], 0)
+    check("disassembler.coal-still-kept", factory["items"].get("coal", 0), 2)
