@@ -5,6 +5,7 @@ import arc.graphics.g2d.Draw;
 import arc.graphics.g2d.Fill;
 import arc.scene.ui.layout.Table;
 import arc.struct.*;
+import arc.util.io.Reads;
 import mindustry.gen.Building;
 import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
@@ -85,6 +86,16 @@ public class FactoryCore extends Block{
         public boolean powerMerged;
         /** The interior's powered buildings seen by the last scan, in tile order. */
         public Seq<Building> powerInside = new Seq<>();
+        //Membership follows the scan, including buildings that may change teams in place.
+        final transient Seq<Building> routingInterior = new Seq<>();
+        final transient Seq<ItemInputPort.ItemInputPortBuild> itemInputs = new Seq<>();
+        final transient Seq<ItemOutputPort.ItemOutputPortBuild> itemOutputs = new Seq<>();
+        final transient Seq<LiquidInputPort.LiquidInputPortBuild> liquidInputs = new Seq<>();
+        final transient Seq<LiquidOutputPort.LiquidOutputPortBuild> liquidOutputs = new Seq<>();
+        private final transient ObjectSet<Building> routingSeen = new ObjectSet<>();
+        private final transient ObjectSet<Building> portsSeen = new ObjectSet<>();
+        final transient Seq<Building> liquidTargets = new Seq<>();
+        transient float[] liquidTaken = new float[0];
         //Allocated only when a client opens the panel. Rows capture the liquid,
         //so the next panel can reuse this scratch space without changing them.
         private boolean[] liquidRoles;
@@ -138,8 +149,7 @@ public class FactoryCore extends Block{
             if(!mindustry.Vars.headless){
                 StructureDome.update(this);
             }
-            //an unformed structure neither takes nor hands over anything, and nothing is
-            //cached, so the first tick after it forms already routes
+            //The first tick after formation already has the new routing lists.
             if(formed){
                 //the core is the single cache of the structure, so one tick always
                 //runs the same order: deposit the ports into the cache, feed the
@@ -251,6 +261,7 @@ public class FactoryCore extends Block{
             boundsHeight = result.height;
             powerMerged = result.formed;
             powerInside = inside;
+            rebuildRouting();
             //the throttle keys name buildings of the previous scan, so the new
             //structure starts with a clean window; the counters keep counting.
             //All four logs are dropped together, items and liquids alike
@@ -262,6 +273,48 @@ public class FactoryCore extends Block{
             if(changed || cleared){
                 FactoryPower.reflow(this);
             }
+        }
+
+        private void clearRouting(){
+            routingInterior.clear();
+            itemInputs.clear();
+            itemOutputs.clear();
+            liquidInputs.clear();
+            liquidOutputs.clear();
+            liquidTargets.clear();
+        }
+
+        private void rebuildRouting(){
+            clearRouting();
+            if(!formed) return;
+
+            int edge = FactoryStructure.thickness;
+            int endX = boundsX + boundsWidth, endY = boundsY + boundsHeight;
+            for(int x = boundsX; x < endX; x++){
+                for(int y = boundsY; y < endY; y++){
+                    Tile tile = world.tile(x, y);
+                    if(tile == null || tile.build == null || tile.build == this) continue;
+                    Building build = tile.build;
+                    //Interior order depends on the first interior tile, even for a footprint crossing the frame.
+                    if(x >= boundsX + edge && x < endX - edge && y >= boundsY + edge && y < endY - edge
+                        && routingSeen.add(build)) routingInterior.add(build);
+
+                    if(build instanceof ItemInputPort.ItemInputPortBuild port && portsSeen.add(port)) itemInputs.add(port);
+                    else if(build instanceof ItemOutputPort.ItemOutputPortBuild port && portsSeen.add(port)) itemOutputs.add(port);
+                    else if(build instanceof LiquidInputPort.LiquidInputPortBuild port && portsSeen.add(port)) liquidInputs.add(port);
+                    else if(build instanceof LiquidOutputPort.LiquidOutputPortBuild port && portsSeen.add(port)) liquidOutputs.add(port);
+                }
+            }
+            routingSeen.clear();
+            portsSeen.clear();
+            if(liquidTaken.length < routingInterior.size) liquidTaken = new float[routingInterior.size];
+        }
+
+        @Override
+        public void read(Reads read, byte revision){
+            super.read(read, revision);
+            clearRouting();
+            lastChange = -2;
         }
 
         @Override

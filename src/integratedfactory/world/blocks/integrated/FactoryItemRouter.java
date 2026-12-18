@@ -44,9 +44,8 @@ import static mindustry.Vars.*;
  * is collected before the ports drain the cache, so a freshly produced item is
  * always visible in the core first and only leaves it on the next tick. Every
  * direction depends on the scan, so a caller only routes while
- * {@link FactoryCore.FactoryCoreBuild#formed} is true, and nothing is cached
- * between ticks: a structure that just formed or lost a factory is routed by the
- * next tick. Every move also compares the live building's team with the core's
+ * {@link FactoryCore.FactoryCoreBuild#formed} is true. Only membership is
+ * cached. Every move compares the live building's team with the core's
  * team, so an in-place team change is respected by the next move without a
  * rescan or a rebuild.
  */
@@ -69,42 +68,31 @@ public class FactoryItemRouter{
     public static void depositInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
-        for(int x = core.boundsX; x < core.boundsX + core.boundsWidth; x++){
-            for(int y = core.boundsY; y < core.boundsY + core.boundsHeight; y++){
-                Tile tile = world.tile(x, y);
-                if(tile == null || !(tile.build instanceof ItemInputPort.ItemInputPortBuild port)) continue;
-                //the port belongs to the core's logistics only while it holds the core's team
-                if(port.team != core.team) continue;
+        for(int i = 0; i < core.itemInputs.size; i++){
+            ItemInputPort.ItemInputPortBuild port = core.itemInputs.get(i);
+            if(port.team != core.team) continue;
 
-                //every item of the port gets its own move: an item the cache
-                //cannot hold must not starve the items behind it
-                for(Item item : content.items()){
-                    if(port.items.get(item) <= 0) continue;
-                    if(core.items.get(item) >= core.block.itemCapacity) continue;
+            for(Item item : content.items()){
+                if(port.items.get(item) <= 0) continue;
+                if(core.items.get(item) >= core.block.itemCapacity) continue;
 
-                    port.removeStack(item, 1);
-                    core.items.add(item, 1);
-                }
+                port.removeStack(item, 1);
+                core.items.add(item, 1);
             }
         }
     }
 
     /**
      * Moves at most one item of every kind from the core cache to each interior
-     * factory that consumes it and still accepts it. The interior scan lists a
-     * multi-tile factory once per tile, so each factory is fed once per tick.
+     * factory that consumes it and still accepts it, once per building.
      */
     public static void feedFactories(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
-        Seq<Building> factories = interior(core);
-        if(factories.isEmpty()) return;
-
-        ObjectSet<Building> seen = new ObjectSet<>();
-
+        Seq<Building> factories = core.routingInterior;
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
-            if(!seen.add(factory) || factory.team != core.team || factory.items == null) continue;
+            if(factory.team != core.team || factory.items == null) continue;
 
             //one move per kind per factory: a kind the factory took must not
             //starve the kinds behind it
@@ -125,20 +113,9 @@ public class FactoryItemRouter{
     public static void collectOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
-        Seq<Building> factories = interior(core);
-        if(factories.isEmpty()) return;
-
-        //the interior scan lists a multi-tile factory once per tile. Letting each
-        //tile entry collect would spend the core's last free slots of a kind on the
-        //first factory in tile order: a 2x2 factory would move two items in one
-        //tick while the factory behind it moved none. Each factory therefore
-        //collects once per tick, so the same remaining room reaches every factory
-        //that still holds the item.
-        ObjectSet<Building> seen = new ObjectSet<>();
-
+        Seq<Building> factories = core.routingInterior;
         for(int i = 0; i < factories.size; i++){
             Building factory = factories.get(i);
-            if(!seen.add(factory)) continue;
             if(factory.team != core.team) continue;
             if(!(factory.block instanceof GenericCrafter crafter) || factory.items == null) continue;
 
@@ -163,7 +140,7 @@ public class FactoryItemRouter{
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
-        Seq<ItemOutputPort.ItemOutputPortBuild> ports = outputPorts(core);
+        Seq<ItemOutputPort.ItemOutputPortBuild> ports = core.itemOutputs;
         if(ports.isEmpty()) return;
 
         //the filtered ports first: a matching filter must win over an unfiltered
@@ -185,7 +162,7 @@ public class FactoryItemRouter{
         }
     }
 
-    /** The interior buildings of the structure, in tile order; the core itself is left out. */
+    /** Live tile snapshot for the panel, which can open before the next routing scan. */
     public static Seq<Building> interior(FactoryCore.FactoryCoreBuild core){
         Seq<Building> out = new Seq<>();
         int minX = core.boundsX + FactoryStructure.thickness;
@@ -198,21 +175,6 @@ public class FactoryItemRouter{
                 Tile tile = world.tile(x, y);
                 if(tile == null || tile.build == null || tile.build == core) continue;
                 out.add(tile.build);
-            }
-        }
-        return out;
-    }
-
-    /** The item output ports of the whole rectangle, frame and interior alike, in tile order. */
-    private static Seq<ItemOutputPort.ItemOutputPortBuild> outputPorts(FactoryCore.FactoryCoreBuild core){
-        Seq<ItemOutputPort.ItemOutputPortBuild> out = new Seq<>();
-
-        for(int x = core.boundsX; x < core.boundsX + core.boundsWidth; x++){
-            for(int y = core.boundsY; y < core.boundsY + core.boundsHeight; y++){
-                Tile tile = world.tile(x, y);
-                if(tile != null && tile.build instanceof ItemOutputPort.ItemOutputPortBuild port){
-                    out.add(port);
-                }
             }
         }
         return out;
@@ -234,7 +196,7 @@ public class FactoryItemRouter{
 
     /** Moves one item from the core cache into the port, if that port's filter accepts it. */
     private static boolean push(FactoryCore.FactoryCoreBuild core, ItemOutputPort.ItemOutputPortBuild port, Item item){
-        //read the live team on every move; no port relationship is cached across ticks
+        //Membership does not imply team ownership.
         if(port.team != core.team) return false;
         if(core.items.get(item) <= 0) return false;
         if(!port.acceptItem(core, item)) return false;
