@@ -157,10 +157,10 @@ def criteria():
                 "item_filter.stays",
                 "item_core_storage.alloy",
                 "item_core_storage.graphite",
-                # task #35: below the 100 gate nothing leaves, at 100 one item does
-                "item_threshold.below-99-port-empty",
-                "item_threshold.at-100-port-one",
-                "item_threshold.at-100-core-99",
+                # task #35: below the 50 gate nothing leaves, at 50 one item does
+                "item_threshold.below-49-port-empty",
+                "item_threshold.at-50-port-one",
+                "item_threshold.at-50-core-49",
                 "item_threshold.contention-second-port-idle",
                 "item_internal.no-surplus-port",
                 "item_internal.surplus-receiver",
@@ -197,10 +197,10 @@ def criteria():
                 "liquid_output_via_core.port-rate",
                 "liquid_core_storage.core",
                 "liquid_collect_dedup.core",
-                # task #35: below the 250 gate nothing leaves, at 250 five units do
-                "liquid_threshold.below-249-port-empty",
-                "liquid_threshold.at-250-port-five",
-                "liquid_threshold.at-250-core-245",
+                # task #35: below the 100 gate nothing leaves, at 100 five units do
+                "liquid_threshold.below-99-port-empty",
+                "liquid_threshold.at-100-port-five",
+                "liquid_threshold.at-100-core-95",
                 "liquid_threshold.contention-second-port-idle",
                 "liquid_internal.no-surplus-port",
                 "liquid_internal.surplus-receiver",

@@ -263,8 +263,8 @@ LIQUID_FACTORY = "electrolyzer" # 3x3, consumes water, produces ozone/hydrogen
 # its per-kind capacity. These stock levels are exactly at that gate, so one
 # move (one item or five liquid) must happen on the same-team tick and none
 # while the port belongs to the enemy team.
-ITEM_OUTPUT_STOCK = 100
-LIQUID_OUTPUT_STOCK = 250
+ITEM_OUTPUT_STOCK = 50
+LIQUID_OUTPUT_STOCK = 100
 
 COPPER = "copper"
 GRAPHITE = "graphite"

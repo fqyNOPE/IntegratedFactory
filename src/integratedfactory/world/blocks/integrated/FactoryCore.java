@@ -38,10 +38,10 @@ public class FactoryCore extends Block{
 
         hasItems = true;
         //the capacity counts each item kind, not the total: see FactoryItemRouter
-        itemCapacity = 200;
+        itemCapacity = 100;
         hasLiquids = true;
         //the capacity counts each liquid kind, not the total: see FactoryLiquidRouter
-        liquidCapacity = 500f;
+        liquidCapacity = 200f;
 
         //the core itself neither consumes nor produces power; it only merges the
         //power graphs of the factories inside the structure. It still has to
@@ -62,7 +62,7 @@ public class FactoryCore extends Block{
         super.setBars();
 
         //the generic "liquid" bar follows liquids.current(), so it could only
-        //ever show one kind; the core holds up to 500 units of each kind and
+        //ever show one kind; the core holds up to 200 units of each kind and
         //adds one bar per liquid in displayBars() instead (see FactoryCoreBuild)
         removeBar("liquid");
     }
@@ -224,7 +224,7 @@ public class FactoryCore extends Block{
             for(Liquid liquid : content.liquids()){
                 if(!liquidRoles[liquid.id] && liquids.get(liquid) <= 0.001f) continue;
                 //each row is its own kind against the per-kind capacity, not the
-                //total cache against a single 500-unit pool
+                //total cache against a single 200-unit pool
                 table.add(new Bar(() -> liquid.localizedName, liquid::barColor,
                     () -> liquids.get(liquid) / FactoryCore.this.liquidCapacity)).growX();
                 table.row();

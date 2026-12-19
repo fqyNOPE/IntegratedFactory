@@ -33,7 +33,7 @@ import static mindustry.Vars.*;
  * {@link FactoryItemRouter#ticksPerItem} ticks (60 items per second per kind),
  * only into a neighbour that accepts it. An item that no neighbour accepts stays
  * in the port; the port does not void it. The capacity counts each item kind
- * (50 of each), so one kind cannot fill the whole port.
+ * (20 of each), so one kind cannot fill the whole port.
  */
 public class ItemOutputPort extends Block{
 
@@ -41,7 +41,7 @@ public class ItemOutputPort extends Block{
         super(name);
         destructible = true;
         hasItems = true;
-        itemCapacity = 50;
+        itemCapacity = 20;
         //pushing one item per tick window needs an update of its own
         update = true;
         configurable = true;

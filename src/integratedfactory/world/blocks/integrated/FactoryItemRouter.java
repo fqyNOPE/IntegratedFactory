@@ -35,9 +35,9 @@ import static mindustry.Vars.*;
  * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of
  * every held kind per output port per tick out of the core cache, but only
  * while the live core stock of that kind is at least half of the core's
- * per-kind capacity ({@code itemCapacity / 2}, 100). A port whose filter names
+ * per-kind capacity ({@code itemCapacity / 2}, 50). A port whose filter names
  * the item wins, an unfiltered port takes every item next. The check is made
- * afresh before each move: one move from exactly 100 leaves 99, so no later
+ * afresh before each move: one move from exactly 50 leaves 49, so no later
  * port of the same tick can take that kind. An item no port accepts, or one
  * below the threshold, stays in the core, which is what makes the filtered
  * ports a whitelist instead of a sink.</li>

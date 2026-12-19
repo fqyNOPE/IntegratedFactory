@@ -29,14 +29,14 @@ import static mindustry.Vars.*;
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputLiquids} (or the single {@code outputLiquid}) of every
  * {@link GenericCrafter} in the interior and moves what that factory holds into
- * the core cache. The cache holds 500 units of each liquid, so one kind cannot
+ * the core cache. The cache holds 200 units of each liquid, so one kind cannot
  * fill it; when that kind is full the liquid stays in the factory.</li>
  * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves up to five units
  * of every held liquid per output port per tick out of the core cache, but only
  * into a port whose filter names that liquid and only while the live core stock
  * of that liquid is at least half of the core's per-liquid capacity
- * ({@code liquidCapacity * 0.5f}, 250). The check is made afresh before each
- * move: one move from exactly 250 leaves 245, so no later port of the same tick
+ * ({@code liquidCapacity * 0.5f}, 100). The check is made afresh before each
+ * move: one move from exactly 100 leaves 95, so no later port of the same tick
  * can take that liquid. A liquid no port accepts, or one below the threshold,
  * stays in the core, which is what makes the filtered ports a whitelist instead
  * of a sink; an unconfigured liquid output port accepts nothing at all.</li>

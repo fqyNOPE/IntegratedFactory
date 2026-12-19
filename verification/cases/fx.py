@@ -240,7 +240,7 @@ def test_fx_unformed(fx):
 def test_fx_liquid(fx):
     """The liquid path feeds and collects through the same throttle at its own rate.
 
-    The core holds 500 water and the electrolyzer consumes 10/60 of it per tick,
+    The core holds 200 water and the electrolyzer consumes 10/60 of it per tick,
     so the feed direction has a successful move in every window once the
     factory is full. The electrolyzer also produces ozone and hydrogen, so the
     collect direction has one as well. The liquid window is 30 ticks, so 60
@@ -253,7 +253,7 @@ def test_fx_liquid(fx):
     check("fx_liquid.formed", core_fields(fx)["formed"], True)
 
     reset_counters(fx)
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 500})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 200})
     fx.tick(60)
 
     state = core_fields(fx)
