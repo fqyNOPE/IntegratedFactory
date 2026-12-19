@@ -2,7 +2,7 @@
 
 **集成工厂**是一个 Mindustry Java Mod 工程，目标是把多条生产线集成到紧凑的工厂结构中。
 
-当前状态：已有六个方块（集成外壳、2×2 工厂核心、物品与流体输入/输出口），实现了结构判定、电网合并、物品与液体路由、输出口过滤与核心液体 bar。行为细节见 [docs/development-retro.md](docs/development-retro.md) 与 `REPO-CONTEXT.md`。
+当前状态：已有七个方块（1×1 集成外壳、2×2 集成外壳、2×2 工厂核心、物品与流体输入/输出口），实现了结构判定、电网合并、物品与液体路由、输出口过滤与核心液体 bar。相邻的合法矩形可以共用框体带，判定按每个核心自己的矩形进行。行为细节见 [docs/development-retro.md](docs/development-retro.md) 与 `REPO-CONTEXT.md`。
 
 ## 环境要求
 

@@ -269,9 +269,10 @@ def test_fx_liquid(fx):
     check_true("fx_liquid.core-products", sum(core["liquids"].values()) > 0)
 
 
-# the six block sprites and both bundles of AC-1, plus the classes this task adds
+# the seven block sprites and both bundles of AC-1, plus the classes this task adds
 SPRITES = (
     "integrated-shell",
+    "integrated-shell-2x2",
     "factory-core",
     "item-input-port",
     "item-output-port",

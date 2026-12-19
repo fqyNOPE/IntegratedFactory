@@ -6,7 +6,7 @@ fields. This is the interface check for task #4:
 
     python verification/run.py smoke
 
-must exit 0 and print ``SMOKE blocks=6`` as its last stdout line.
+must exit 0 and print ``SMOKE blocks=7`` as its last stdout line.
 
 The custom-field channel reads any field of the building by name. The six
 blocks of this mod have no mod-specific fields yet (they arrive with the
@@ -19,15 +19,17 @@ from verification.lib.checks import check, check_close
 PREFIX = "integrated-factory-"
 
 SHELL = PREFIX + "integrated-shell"
+SHELL_2X2 = PREFIX + "integrated-shell-2x2"
 CORE = PREFIX + "factory-core"
 ITEM_INPUT = PREFIX + "item-input-port"
 ITEM_OUTPUT = PREFIX + "item-output-port"
 LIQUID_INPUT = PREFIX + "liquid-input-port"
 LIQUID_OUTPUT = PREFIX + "liquid-output-port"
 
-# runtime name -> block size; the map also documents the six-block contract
+# runtime name -> block size; the map also documents the seven-block contract
 BLOCKS = {
     SHELL: 1,
+    SHELL_2X2: 2,
     CORE: 2,
     ITEM_INPUT: 1,
     ITEM_OUTPUT: 1,
@@ -40,11 +42,12 @@ def test_smoke(fx):
     fx.reset(48, 48)
 
     registry = fx.blocks()
-    check("smoke.mod-block-count", registry["modCount"], 6)
+    check("smoke.mod-block-count", registry["modCount"], 7)
     check("smoke.mod-block-names", sorted(registry["modBlocks"]), sorted(BLOCKS))
 
     # placement by (x, y): one case of each block, all on the same row
     anchors = {
+        SHELL_2X2: (6, 8),
         SHELL: (8, 8),
         CORE: (12, 8),
         ITEM_INPUT: (16, 8),
@@ -57,6 +60,13 @@ def test_smoke(fx):
         check(f"smoke.place-{name}-size", placed["size"], BLOCKS[name])
         observed = fx.read(x, y)
         check(f"smoke.place-{name}-block", observed["building"]["block"], name)
+
+    # the 2x2 shell occupies four tiles that all belong to the same building
+    for x in (6, 7):
+        for y in (8, 9):
+            observed = fx.read(x, y)
+            check(f"smoke.shell2x2-tile-{x}-{y}-center", (observed["centerX"], observed["centerY"]), (6, 8))
+            check(f"smoke.shell2x2-tile-{x}-{y}-block", observed["building"]["block"], SHELL_2X2)
 
     # a 2x2 block is anchored on its lower-left tile: all four tiles are one building
     for x in (12, 13):

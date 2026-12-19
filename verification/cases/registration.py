@@ -1,6 +1,6 @@
-"""The six blocks are registered under their prefixed runtime names (AC-2).
+"""The seven blocks are registered under their prefixed runtime names (AC-2).
 
-AC-2 loads the mod headless and queries ``content.block(name)``: all six blocks
+AC-2 loads the mod headless and queries ``content.block(name)``: all seven blocks
 must resolve, the engine-prefixed name must be the one that works, and the
 short source name must resolve to nothing. The case also reads the content
 error flag the loader keeps and the game log the fixture captured, so a boot
@@ -20,6 +20,7 @@ PREFIX = "integrated-factory-"
 # source short name -> runtime name the engine assigns after loading the mod
 BLOCKS = {
     "integrated-shell": PREFIX + "integrated-shell",
+    "integrated-shell-2x2": PREFIX + "integrated-shell-2x2",
     "factory-core": PREFIX + "factory-core",
     "item-input-port": PREFIX + "item-input-port",
     "item-output-port": PREFIX + "item-output-port",

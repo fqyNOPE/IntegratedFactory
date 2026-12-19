@@ -8,7 +8,7 @@ import mindustry.world.Block;
 import static mindustry.type.ItemStack.with;
 
 public class Blocks{
-    public static Block integratedShell, factoryCore,
+    public static Block integratedShell, integratedShell2x2, factoryCore,
         itemInputPort, itemOutputPort, liquidInputPort, liquidOutputPort;
 
     public static void load(){
@@ -16,6 +16,15 @@ public class Blocks{
             requirements(Category.crafting, with(Items.copper, 5));
             health = 300;
             alwaysUnlocked = true;
+        }};
+
+        //four cells of the 1x1 shell: same category and unlock, four times the
+        //cost and health, and the same solid, insulated, non-logistics behavior
+        integratedShell2x2 = new IntegratedShell("integrated-shell-2x2"){{
+            requirements(Category.crafting, with(Items.copper, 20));
+            health = 1200;
+            alwaysUnlocked = true;
+            size = 2;
         }};
 
         factoryCore = new FactoryCore("factory-core"){{
