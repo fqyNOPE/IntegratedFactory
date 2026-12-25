@@ -99,10 +99,16 @@ public class FactoryCore extends Block{
          */
         private transient int dependencyMinX, dependencyMinY, dependencyMaxX = -1, dependencyMaxY;
         private final transient FactoryStructure.Dependency scanDependency = new FactoryStructure.Dependency();
+        /** Per-core scan scratch; allocated on the first scan and reused afterwards. */
+        transient FactoryStructure.Workspace scanWorkspace;
         /** Whether the last scan merged the interior's powered buildings into this graph. */
         public boolean powerMerged;
         /** The interior's powered buildings seen by the last scan, in tile order. */
         public Seq<Building> powerInside = new Seq<>();
+        //Two buffers: the next scan fills the other one, so a caller still
+        //holding the previous powerInside list keeps reading its old members.
+        private final transient Seq<Building> powerBufferA = new Seq<>(), powerBufferB = new Seq<>();
+        private transient boolean powerBufferAIsNext = true;
         //Membership follows the scan, including buildings that may change teams in place.
         final transient Seq<Building> routingInterior = new Seq<>();
         final transient Seq<ItemInputPort.ItemInputPortBuild> itemInputs = new Seq<>();
@@ -266,9 +272,12 @@ public class FactoryCore extends Block{
             dependencyMinY = scanDependency.minY;
             dependencyMaxX = scanDependency.maxX;
             dependencyMaxY = scanDependency.maxY;
-            Seq<Building> inside = result.formed
-                ? FactoryPower.inside(this, result.x, result.y, result.width, result.height)
-                : new Seq<>();
+            Seq<Building> inside = powerBufferAIsNext ? powerBufferA : powerBufferB;
+            if(result.formed){
+                FactoryPower.inside(inside, this, result.x, result.y, result.width, result.height);
+            }else{
+                inside.clear();
+            }
 
             //an interior factory may still hold a power link that leaves the frame: a
             //node placed while the frame was open, or a laser that passed through the
@@ -293,6 +302,7 @@ public class FactoryCore extends Block{
             boundsHeight = result.height;
             powerMerged = result.formed;
             powerInside = inside;
+            powerBufferAIsNext = !powerBufferAIsNext;
             rebuildRouting();
             //the throttle keys name buildings of the previous scan, so the new
             //structure starts with a clean window; the counters keep counting.

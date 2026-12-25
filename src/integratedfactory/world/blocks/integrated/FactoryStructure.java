@@ -20,8 +20,9 @@ import static mindustry.Vars.*;
  *
  * <p>When several rectangles are legal for the same core, the smallest area
  * wins, then the smallest {@code y}, then the smallest {@code x}. The scan only
- * reads the world and keeps no state. {@link FactoryCore.FactoryCoreBuild}
- * copies the result onto itself and decides when to scan again.
+ * reads the world; its scratch buffers belong to one core and are never saved
+ * or synced. {@link FactoryCore.FactoryCoreBuild} copies the result onto
+ * itself and decides when to scan again.
  */
 public class FactoryStructure{
     /** Inclusive bounds of the structure's outer edge, in tiles. */
@@ -85,6 +86,20 @@ public class FactoryStructure{
         }
     }
 
+    /**
+     * Scratch buffers owned by one core. A scan marks the workspace busy; a
+     * reentrant scan that finds it busy uses a temporary workspace instead of
+     * overwriting the outer scan's tables, visited marks or core list.
+     */
+    static final class Workspace{
+        boolean busy;
+        int[] nonFrame, shells;
+        Seq<Building> cores;
+        int[] visited;
+        int visitMark;
+        IntSeq queue;
+    }
+
     private FactoryStructure(){
     }
 
@@ -103,6 +118,35 @@ public class FactoryStructure{
             return new Result(false, FailReason.CORE_OFF_FRAME, 0, 0, 0, 0);
         }
 
+        Workspace workspace = acquire(core);
+        try{
+            return scan(core, dependency, workspace);
+        }finally{
+            //Do not keep the last candidate's building references alive until the next scan.
+            if(workspace.cores != null) workspace.cores.clear();
+            workspace.busy = false;
+        }
+    }
+
+    /** Returns this core's idle workspace, or a temporary one for a reentrant scan. */
+    private static Workspace acquire(Building core){
+        if(core instanceof FactoryCore.FactoryCoreBuild build){
+            Workspace workspace = build.scanWorkspace;
+            if(workspace == null){
+                workspace = new Workspace();
+                build.scanWorkspace = workspace;
+            }
+            if(!workspace.busy){
+                workspace.busy = true;
+                return workspace;
+            }
+        }
+        Workspace workspace = new Workspace();
+        workspace.busy = true;
+        return workspace;
+    }
+
+    private static Result scan(Building core, Dependency dependency, Workspace workspace){
         Tile start = core.tile;
         int mapWidth = world.width(), mapHeight = world.height();
         if(dependency != null){
@@ -121,8 +165,16 @@ public class FactoryStructure{
         int windowMaxY = Math.min(mapHeight - 1, start.y + maxSize);
         int stride = windowMaxX - windowMinX + 2;
         int rows = windowMaxY - windowMinY + 2;
-        int[] nonFrame = new int[stride * rows];
-        int[] shells = new int[stride * rows];
+        int tableSize = stride * rows;
+        if(workspace.nonFrame == null || workspace.nonFrame.length < tableSize){
+            workspace.nonFrame = new int[tableSize];
+            workspace.shells = new int[tableSize];
+        }
+        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
+        //The tables only grow; reset the part this window uses, including its zero
+        //row and column, so a moved window or a changed map size sees no old sums.
+        java.util.Arrays.fill(nonFrame, 0, tableSize, 0);
+        java.util.Arrays.fill(shells, 0, tableSize, 0);
 
         for(int wy = 0; wy <= windowMaxY - windowMinY; wy++){
             for(int wx = 0; wx <= windowMaxX - windowMinX; wx++){
@@ -141,7 +193,9 @@ public class FactoryStructure{
         //One entry per core building: the anchor tile is the only tile whose
         //tile.build.tile is itself. An anchor one tile outside the window may
         //still overlap a candidate rectangle.
-        Seq<Building> cores = new Seq<>();
+        if(workspace.cores == null) workspace.cores = new Seq<>();
+        Seq<Building> cores = workspace.cores;
+        cores.clear();
         int coreMinX = Math.max(0, windowMinX - 1), coreMinY = Math.max(0, windowMinY - 1);
         for(int y = coreMinY; y <= windowMaxY; y++){
             for(int x = coreMinX; x <= windowMaxX; x++){
@@ -152,8 +206,12 @@ public class FactoryStructure{
             }
         }
 
-        Result formedBest = null;
-        Result failureBest = null;
+        //Only primitives are kept per candidate; the one returned Result is
+        //allocated after the loop, so losing candidates create no objects.
+        boolean hasFormed = false, hasFailure = false;
+        int formedX = 0, formedY = 0, formedWidth = 0, formedHeight = 0;
+        int failureX = 0, failureY = 0, failureWidth = 0, failureHeight = 0;
+        FailReason failureReason = FailReason.NONE;
         int failureScore = Integer.MAX_VALUE;
         int coreSize = core.block.size;
 
@@ -191,10 +249,15 @@ public class FactoryStructure{
                             //with MULTIPLE_CORES; unrelated clipped shapes are not
                             //candidates for this core's own failure.
                             if(bandGaps == 0 && coreCount(cores, left, bottom, right, top) > 1){
-                                Result result = new Result(false, FailReason.MULTIPLE_CORES,
-                                    left, bottom, width, height);
-                                if(failureBest == null || betterFailure(result, score, failureBest, failureScore)){
-                                    failureBest = result;
+                                if(!hasFailure || betterFailure(score, FailReason.MULTIPLE_CORES,
+                                    left, bottom, width, height, failureScore, failureReason,
+                                    failureX, failureY, failureWidth, failureHeight)){
+                                    hasFailure = true;
+                                    failureReason = FailReason.MULTIPLE_CORES;
+                                    failureX = left;
+                                    failureY = bottom;
+                                    failureWidth = width;
+                                    failureHeight = height;
                                     failureScore = score;
                                 }
                             }
@@ -220,13 +283,24 @@ public class FactoryStructure{
                             }
                         }
 
-                        Result result = new Result(reason == FailReason.NONE, reason, left, bottom, width, height);
                         if(reason == FailReason.NONE){
-                            if(formedBest == null || preferred(left, bottom, width, height, formedBest)){
-                                formedBest = result;
+                            if(!hasFormed || preferred(left, bottom, width, height,
+                                formedX, formedY, formedWidth, formedHeight)){
+                                hasFormed = true;
+                                formedX = left;
+                                formedY = bottom;
+                                formedWidth = width;
+                                formedHeight = height;
                             }
-                        }else if(failureBest == null || betterFailure(result, score, failureBest, failureScore)){
-                            failureBest = result;
+                        }else if(!hasFailure || betterFailure(score, reason,
+                            left, bottom, width, height, failureScore, failureReason,
+                            failureX, failureY, failureWidth, failureHeight)){
+                            hasFailure = true;
+                            failureReason = reason;
+                            failureX = left;
+                            failureY = bottom;
+                            failureWidth = width;
+                            failureHeight = height;
                             failureScore = score;
                         }
                     }
@@ -234,8 +308,9 @@ public class FactoryStructure{
             }
         }
 
-        if(formedBest != null) return formedBest;
-        return fallback(start, failureBest, mapWidth, mapHeight, dependency);
+        if(hasFormed) return new Result(true, FailReason.NONE, formedX, formedY, formedWidth, formedHeight);
+        return fallback(start, mapWidth, mapHeight, dependency, workspace,
+            hasFailure, failureReason, failureX, failureY, failureWidth, failureHeight);
     }
 
     /** Inclusive rectangle sum over a prefix table whose local origin is {@code (originX, originY)}. */
@@ -278,18 +353,22 @@ public class FactoryStructure{
     }
 
     /** Smallest area, then smallest y, then smallest x. */
-    private static boolean preferred(int left, int bottom, int width, int height, Result current){
-        int area = width * height, currentArea = current.width * current.height;
-        if(area != currentArea) return area < currentArea;
-        if(bottom != current.y) return bottom < current.y;
-        return left < current.x;
+    private static boolean preferred(int left, int bottom, int width, int height,
+                                     int bestX, int bestY, int bestWidth, int bestHeight){
+        int area = width * height, bestArea = bestWidth * bestHeight;
+        if(area != bestArea) return area < bestArea;
+        if(bottom != bestY) return bottom < bestY;
+        return left < bestX;
     }
 
-    private static boolean betterFailure(Result candidate, int score, Result current, int currentScore){
-        if(score != currentScore) return score < currentScore;
-        int rank = failureRank(candidate.reason), currentRank = failureRank(current.reason);
-        if(rank != currentRank) return rank < currentRank;
-        return preferred(candidate.x, candidate.y, candidate.width, candidate.height, current);
+    private static boolean betterFailure(int score, FailReason reason,
+                                         int left, int bottom, int width, int height,
+                                         int bestScore, FailReason bestReason,
+                                         int bestX, int bestY, int bestWidth, int bestHeight){
+        if(score != bestScore) return score < bestScore;
+        int rank = failureRank(reason), bestRank = failureRank(bestReason);
+        if(rank != bestRank) return rank < bestRank;
+        return preferred(left, bottom, width, height, bestX, bestY, bestWidth, bestHeight);
     }
 
     /**
@@ -311,14 +390,28 @@ public class FactoryStructure{
      * mass keeps the old out-of-range and detached-core reasons, and a missing
      * tile inside an otherwise valid-sized frame is still a frame gap.
      */
-    private static Result fallback(Tile start, Result failureBest, int mapWidth, int mapHeight, Dependency dependency){
-        boolean[] visited = new boolean[mapWidth * mapHeight];
-        IntSeq queue = new IntSeq();
+    private static Result fallback(Tile start, int mapWidth, int mapHeight, Dependency dependency,
+                                   Workspace workspace, boolean hasFailure, FailReason failureReason,
+                                   int failureX, int failureY, int failureWidth, int failureHeight){
+        int mapArea = mapWidth * mapHeight;
+        if(workspace.visited == null || workspace.visited.length < mapArea){
+            workspace.visited = new int[mapArea];
+        }
+        if(workspace.queue == null) workspace.queue = new IntSeq();
+        int[] visited = workspace.visited;
+        IntSeq queue = workspace.queue;
+        queue.clear();
+        int mark = workspace.visitMark + 1;
+        if(mark == 0){
+            java.util.Arrays.fill(visited, 0);
+            mark = 1;
+        }
+        workspace.visitMark = mark;
 
         int minX = start.x, minY = start.y, maxX = start.x, maxY = start.y;
         boolean framePartFound = false;
 
-        visited[start.array()] = true;
+        visited[start.array()] = mark;
         queue.add(start.array());
 
         for(int index = 0; index < queue.size; index++){
@@ -334,8 +427,8 @@ public class FactoryStructure{
                 if(next == null || !isFramePart(next.block())) continue;
 
                 int nextPosition = next.array();
-                if(visited[nextPosition]) continue;
-                visited[nextPosition] = true;
+                if(visited[nextPosition] == mark) continue;
+                visited[nextPosition] = mark;
                 if(!(next.block() instanceof FactoryCore)) framePartFound = true;
                 queue.add(nextPosition);
             }
@@ -353,16 +446,16 @@ public class FactoryStructure{
         if(!framePartFound){
             //A complete-band candidate is meaningful even when the core is not
             //connected to that band (an interior core, or a multi-core rectangle).
-            if(failureBest != null && failureBest.reason != FailReason.FRAME_GAP){
-                return failureBest;
+            if(hasFailure && failureReason != FailReason.FRAME_GAP){
+                return new Result(false, failureReason, failureX, failureY, failureWidth, failureHeight);
             }
             return new Result(false, FailReason.CORE_OFF_FRAME, minX, minY, width, height);
         }
         if(width < minSize || width > maxSize || height < minSize || height > maxSize){
             return new Result(false, FailReason.SIZE_OUT_OF_RANGE, minX, minY, width, height);
         }
-        if(failureBest != null){
-            return failureBest;
+        if(hasFailure){
+            return new Result(false, failureReason, failureX, failureY, failureWidth, failureHeight);
         }
         return new Result(false, FailReason.FRAME_GAP, minX, minY, width, height);
     }

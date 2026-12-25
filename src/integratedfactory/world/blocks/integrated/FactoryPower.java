@@ -50,11 +50,15 @@ public class FactoryPower{
         }
     }
 
-    /** The powered buildings inside the rectangle, in tile order; used to detect a changed connection set. */
-    public static Seq<Building> inside(Building core, int x, int y, int width, int height){
-        Seq<Building> buildings = new Seq<>();
-        addInside(buildings, core, x, y, width, height);
-        return buildings;
+    /**
+     * Fills {@code out} with the powered buildings inside the rectangle, in
+     * tile order, after clearing it. The caller owns {@code out}; the core
+     * alternates two buffers so the previous membership list stays readable.
+     */
+    public static Seq<Building> inside(Seq<Building> out, Building core, int x, int y, int width, int height){
+        out.clear();
+        addInside(out, core, x, y, width, height);
+        return out;
     }
 
     /**
