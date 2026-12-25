@@ -201,15 +201,14 @@ public final class StructureDome{
         Draw.color();
     }
 
-    // Accelerate away from the pad, then brake at the hover point. The same
-    // curve is traversed in reverse if the shell breaks during ascent.
-    private static float travel(float t){
-        float u = t * t;
-        return u * u * (3f - 2f * u);
-    }
-
-    private static float altitude(float t, float p){
-        return 26f * Mathf.sin(p * Mathf.pi) + 32f * t * t * (1f - p);
+    /**
+     * Smoothstep from {@code 0} to {@code 1}: speed rises during the first half,
+     * falls during the second half and reaches zero at both ends. The drone moves
+     * straight along the line from the core to the structure's geometric centre,
+     * settling exactly on the centre with no overshoot, arc or hover bob.
+     */
+    public static float travel(float t){
+        return t * t * (3f - 2f * t);
     }
 
     private static void flare(float x, float y, float angle, float strength, Color team){
@@ -233,22 +232,21 @@ public final class StructureDome{
     private static void satellite(FactoryCore.FactoryCoreBuild core, float cx, float cy){
         float t = core.flight;
         float p = travel(t);
-        float x = core.x + (cx - core.x) * p, ground = core.y + (cy - core.y) * p;
-        float lift = altitude(t, p) + 1.6f * Mathf.sin((core.satelliteAge - launchDuration) / 15f) * p;
+        float x = core.x + (cx - core.x) * p, y = core.y + (cy - core.y) * p;
         float boost = Mathf.sin(t * Mathf.pi);
-        float y = ground + lift, size = Mathf.clamp(t * 9f) * (1f + 0.38f * boost * boost);
+        float size = Mathf.clamp(t * 9f) * (1f + 0.38f * boost * boost);
         Draw.z(Layer.power + 2f);
         Draw.color(Color.black, 0.38f);
-        Fill.circle(x, ground - 5f * p, 5f * size);
+        Fill.circle(x, y - 5f * p, 5f * size);
         if(core.formed && t < 1f){
-            // Sample the ascent arc behind the nozzle. Fade out before hovering.
+            // Sample the straight flight path behind the nozzle. Fade out before arrival.
             float thrust = Mathf.clamp((1f - t) * 4f) * Mathf.clamp(core.satelliteAge / 12f);
             for(int i = 20; i > 0; i--){
                 float u = t - i / launchDuration;
                 if(u <= 0f) continue;
                 float q = travel(u);
                 float tx = core.x + (cx - core.x) * q;
-                float ty = core.y + (cy - core.y) * q + altitude(u, q);
+                float ty = core.y + (cy - core.y) * q;
                 float heat = 1f - i / 21f;
                 Draw.color(Color.lightGray, core.team.color, heat);
                 Draw.alpha(thrust * heat);

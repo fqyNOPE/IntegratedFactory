@@ -20,7 +20,7 @@ PREFIX = "integrated-factory-"
 # source short name -> runtime name the engine assigns after loading the mod
 BLOCKS = {
     "integrated-shell": PREFIX + "integrated-shell",
-    "integrated-shell-2x2": PREFIX + "integrated-shell-2x2",
+    "integrated-shell-large": PREFIX + "integrated-shell-large",
     "factory-core": PREFIX + "factory-core",
     "item-input-port": PREFIX + "item-input-port",
     "item-output-port": PREFIX + "item-output-port",

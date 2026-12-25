@@ -1,6 +1,6 @@
 """PROTOTYPE / 一次性 · 卫星发射外观预览"""
 from pathlib import Path
-import os, shutil, subprocess, sys, tempfile
+import os, re, shutil, subprocess, sys, tempfile
 
 root = Path(__file__).resolve().parents[1]
 os.chdir(root)
@@ -25,8 +25,19 @@ with tempfile.TemporaryDirectory(prefix='satellite-') as tmp:
     print('\n'.join(line for line in text.splitlines() if 'SAT frame=' in line or 'FAIL' in line))
     result.check_returncode()
     assert text.count('SAT frame=') == 8 and 'state=FAILED' not in text, log
+    sat = [dict(re.findall(r'(\w+)=([^\s]+)', line.split('SAT frame=', 1)[1]))
+           for line in text.splitlines() if 'SAT frame=' in line]
+    progress = [float(item['progress']) for item in sat]
+    print('Flight progress samples:', progress)
+    for i in (0, 4):
+        assert progress[i] == 0 and 0 < progress[i + 1] < 1 and progress[i + 2] == progress[i + 3] == 1, progress
+    assert all(progress[i + 1] >= progress[i] for i in (0, 4)), progress
     files = sorted((data/'screenshots').glob('*.png'))
-    assert len(files)==74, len(files)
+    assert len(files)==75, len(files)
+    raw = out/'raw'
+    if raw.exists(): shutil.rmtree(raw)
+    raw.mkdir(exist_ok=True)
+    for file in files: shutil.copy2(file, raw/file.name)
     frames=[]
     for file in files:
         with Image.open(file) as im:
@@ -34,33 +45,45 @@ with tempfile.TemporaryDirectory(prefix='satellite-') as tmp:
             crop=im.convert('RGB').crop((356,32,532,200))
             assert len(crop.getcolors(100000))>32, file
             frames.append(crop.resize((528,504),Image.Resampling.NEAREST))
+    red_hover = frames.pop()
     red = frames.pop()
-    def engines(frame, color=(255,211,127)):
-        pixels = frame.crop((220,215,284,299)).convert('RGB')
-        return sum(n for n, rgb in pixels.getcolors(10000) if max(abs(a-b) for a,b in zip(rgb,color)) <= 3)
-    crux = (242,85,85)
-    print('Crux engine pixels:', engines(red, crux))
-    assert engines(red, crux) > 90 and engines(frames[22], crux) == 0, 'Crux color'
-    assert engines(frames[22]) > engines(red) + 90, 'Sharded color'
-    red.save(out/'crux.png')
-    counts = [engines(frames[i]) for i in (0,7,22,30)]
-    print('Engine pixels:', counts)
-    assert len(set(map(engines, frames[21:30]))) >= 3, 'static engines'
-    assert engines(frames[33]) > 90 and engines(frames[70]) == 0, 'hover or docking'
-    assert max(counts[:2]) < min(counts[2:]), counts
+    red.save(out/'crux-flight.png')
+    red_hover.save(out/'crux-hover.png')
+    frames[4].save(out/'ignition.png')
+    frames[70].save(out/'impact.png')
+    frames[11].save(out/'flight.png')
+    frames[14].save(out/'boost.png')
+    frames[0].save(out/'ascent.gif', save_all=True, append_images=frames[1:28], duration=100, loop=0, disposal=2)
+    frames[22].save(out/'hover.png')
+    frames[0].save(out/'launch.gif', save_all=True, append_images=frames[1:], duration=100, loop=0, disposal=2)
+    def count(frame, test):
+        return sum(n for n, rgb in frame.getcolors(528*504) if test(*rgb))
+    def is_yellow(r, g, b):
+        return r >= 190 and g >= 140 and g - b >= 40 and r - g <= 70
+    def is_red(r, g, b):
+        return r >= 170 and r - g >= 45 and r - b >= 55
+    def is_white(r, g, b):
+        return r >= 250 and g >= 250 and b >= 250
+    def is_warm(r, g, b):
+        return r >= 235 and g >= 200 and b >= 100
+    idle, hover, flight = frames[0], frames[22], frames[2:20]
+    warm = [count(frame, is_warm) for frame in flight]
+    whites = [count(frame, is_white) for frame in flight]
+    yellow = max(count(frame, is_yellow) for frame in flight)
+    red_light = count(red, is_red)
+    print('Bright flight pixels (peak / idle / hover):', max(warm), count(idle, is_warm), count(hover, is_warm))
+    print('White-hot pixels (yellow / red):', max(whites), count(red, is_white))
+    print('Team hue pixels (yellow peak / red flight):', yellow, red_light)
+    assert max(warm) > 10 * max(count(idle, is_warm), count(hover, is_warm))
+    assert max(whites) > 10 * count(hover, is_white)
+    assert yellow > 3 * max(count(frame, is_red) for frame in flight)
+    assert red_light > 5 * count(red, is_yellow)
+    assert red_light > count(red_hover, is_red) + 5000
+    assert count(red, is_white) > 10 * count(red_hover, is_white)
     def pad_pixels(frame):
         area = frame.crop((4,345,156,500))
         return sum(n for n, (r,g,b) in area.getcolors(100000) if r>200 and g>165 and b>95)
     bursts = [pad_pixels(frames[i]) for i in (0,4,70)]
     print('Pad pixels (idle, ignition, impact):', bursts)
     assert min(bursts[1:]) > bursts[0] + 120, bursts
-    frames[4].save(out/'ignition.png')
-    frames[70].save(out/'impact.png')
-    frames[11].save(out/'flight.png')
-    halo = frames[11].crop((146,290,178,320))
-    assert sum(n for n,(r,g,b) in halo.getcolors(1024) if r > 150 and g > 120) > 250, 'peak halo'
-    frames[14].save(out/'boost.png')
-    frames[0].save(out/'ascent.gif', save_all=True, append_images=frames[1:28], duration=100, loop=0, disposal=2)
-    frames[22].save(out/'hover.png')
-    frames[0].save(out/'launch.gif', save_all=True, append_images=frames[1:], duration=100, loop=0, disposal=2)
     print(out)

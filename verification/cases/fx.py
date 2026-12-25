@@ -272,7 +272,7 @@ def test_fx_liquid(fx):
 # the seven block sprites and both bundles of AC-1, plus the classes this task adds
 SPRITES = (
     "integrated-shell",
-    "integrated-shell-2x2",
+    "integrated-shell-large",
     "factory-core",
     "item-input-port",
     "item-output-port",

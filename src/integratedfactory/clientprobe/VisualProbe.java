@@ -244,6 +244,19 @@ public final class VisualProbe{
             require(core.formed && core.satelliteAge == 0f, "satellite-off", core.satelliteAge);
             if(tick == 30) initialUnits = Groups.unit.size();
             require(Core.atlas.find("integrated-factory-target-dummy-unit-full").found(), "satellite-sprite", true);
+            float previous = -1f, lastStep = -1f;
+            for(int i = 0; i <= 100; i++){
+                float progress = StructureDome.travel(i / 100f);
+                if(i > 0) require(progress > previous, "satellite-monotonic-flight", i);
+                if(i > 0){
+                    float step = progress - previous;
+                    if(i <= 50) require(step >= lastStep - 1e-5f, "satellite-accelerating", i);
+                    else require(step <= lastStep + 1e-5f, "satellite-decelerating", i);
+                    lastStep = step;
+                }
+                previous = progress;
+            }
+            require(previous == 1f, "satellite-centre-arrival", previous);
         }
         Tile corner = Vars.world.tile(DOME_X + DOME_SIZE - 1, DOME_Y + DOME_SIZE - 1);
         if(frame == 48 || frame == 240) source.setBlock(Blocks.powerSource, core.team);
@@ -264,10 +277,11 @@ public final class VisualProbe{
             require(initialUnits == Groups.unit.size(), "satellite-units", Groups.unit.size());
         }
         if(frame == 30 || frame == 80 || frame == 160 || frame == 220){
-            Log.info("SAT frame=@ power=@ age=@ units=@", frame, StructureDome.powerFraction(core), core.satelliteAge, Groups.unit.size());
+            Log.info("SAT frame=@ power=@ age=@ flight=@ progress=@ units=@", frame, StructureDome.powerFraction(core),
+                core.satelliteAge, core.flight, StructureDome.travel(core.flight), Groups.unit.size());
         }
         if(Boolean.getBoolean(SCREENSHOT_PROPERTY)){
-            if((tick >= 36 && tick <= 468 && tick % 6 == 0) || tick == 648) screenshot("sat-" + tick);
+            if((tick >= 36 && tick <= 468 && tick % 6 == 0) || tick == 600 || tick == 648) screenshot("sat-" + tick);
             if(tick == 945) Core.app.exit();
         }
     }

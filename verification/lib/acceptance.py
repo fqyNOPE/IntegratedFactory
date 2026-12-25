@@ -39,7 +39,7 @@ FX_OFF_SHOT = "visual-transfer-fx-off"
 PREFIX = "integrated-factory-"
 BLOCK_SHORTS = (
     "integrated-shell",
-    "integrated-shell-2x2",
+    "integrated-shell-large",
     "factory-core",
     "item-input-port",
     "item-output-port",
@@ -66,13 +66,13 @@ def criteria():
                 "jar.bundle-bundle.properties",
                 "jar.bundle-bundle_zh_CN.properties",
                 "jar.mod-hjson",
-                # task #36: the 2x2 shell's own 64x64 sprite is packed
-                "jar.sprite-integrated-shell-2x2-size",
-                "fx_jar.sprite-integrated-shell-2x2",
-                "jar.bundle-name-integrated-shell-2x2-en",
-                "jar.bundle-name-integrated-shell-2x2-zh",
-                "jar.bundle-description-integrated-shell-2x2-en",
-                "jar.bundle-description-integrated-shell-2x2-zh",
+                # task #36: the large shell's own 64x64 sprite is packed
+                "jar.sprite-integrated-shell-large-size",
+                "fx_jar.sprite-integrated-shell-large",
+                "jar.bundle-name-integrated-shell-large-en",
+                "jar.bundle-name-integrated-shell-large-zh",
+                "jar.bundle-description-integrated-shell-large-en",
+                "jar.bundle-description-integrated-shell-large-zh",
                 # task #27: the new effect classes have to ship in the mod JAR
                 "fx_jar.TransferFx.class",
                 "fx_jar.Fx.class",
@@ -88,9 +88,9 @@ def criteria():
             checks=(
                 "registration.content-errors",
                 *_block_checks("registration.registered-{short}"),
-                # task #36: the 2x2 shell resolves under its prefixed name only
-                "registration.runtime-name-integrated-shell-2x2",
-                "registration.short-name-null-integrated-shell-2x2",
+                # task #36: the large shell resolves under its prefixed name only
+                "registration.runtime-name-integrated-shell-large",
+                "registration.short-name-null-integrated-shell-large",
                 "registration.log-errors",
             ),
         ),

@@ -24,7 +24,7 @@ from verification.lib.checks import check, check_close
 PREFIX = "integrated-factory-"
 
 SHELL = PREFIX + "integrated-shell"
-SHELL_2X2 = PREFIX + "integrated-shell-2x2"
+SHELL_LARGE = PREFIX + "integrated-shell-large"
 CORE = PREFIX + "factory-core"
 ITEM_INPUT = PREFIX + "item-input-port"
 ITEM_OUTPUT = PREFIX + "item-output-port"
@@ -350,7 +350,7 @@ def test_shared_2x2_shell(fx):
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 8, 8)
     place_frame(fx, 4, 10, 8, 8)
-    fx.place(6, 10, SHELL_2X2)
+    fx.place(6, 10, SHELL_LARGE)
     top = (4, 7)
     bottom = (4, 13)
     fx.place(top[0], top[1], CORE)
@@ -371,8 +371,8 @@ def test_2x2_shell_on_border_forms(fx):
     """Replacing a band corner with a 2x2 shell still forms the factory."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 8, 8)
-    fx.place(4, 10, SHELL_2X2)
-    fx.place(10, 10, SHELL_2X2)
+    fx.place(4, 10, SHELL_LARGE)
+    fx.place(10, 10, SHELL_LARGE)
     anchor = (4, 7)
     fx.place(anchor[0], anchor[1], CORE)
     fx.tick(1)
@@ -396,7 +396,7 @@ def test_2x2_shell_interior_blocks(fx):
     for label, shell in anchors:
         fx.reset(48, 48)
         place_frame(fx, 4, 4, 8, 8)
-        fx.place(shell[0], shell[1], SHELL_2X2)
+        fx.place(shell[0], shell[1], SHELL_LARGE)
         anchor = (4, 7)
         fx.place(anchor[0], anchor[1], CORE)
         fx.tick(1)
@@ -413,7 +413,7 @@ def test_2x2_shell_insulates_power(fx):
     fx.place(4, 7, CORE)
     fx.place(8, 7, PRESS)
     # This 2x2 shell covers the two top-band tiles the beam from (8, 3) crosses.
-    fx.place(7, 4, SHELL_2X2)
+    fx.place(7, 4, SHELL_LARGE)
     fx.place(8, 3, "beam-node")
     fx.place(8, 2, GENERATOR)
     fx.tick(1)

@@ -22,7 +22,7 @@ from verification.lib.fixture import MOD_JAR
 
 SPRITES = {
     "integrated-shell",
-    "integrated-shell-2x2",
+    "integrated-shell-large",
     "factory-core",
     "item-input-port",
     "item-output-port",
@@ -31,8 +31,8 @@ SPRITES = {
 }
 
 BUNDLES = ("bundles/bundle.properties", "bundles/bundle_zh_CN.properties")
-SHELL_2X2_KEY = "block.integrated-factory-integrated-shell-2x2"
-SHELL_2X2_NAMES = {
+SHELL_LARGE_KEY = "block.integrated-factory-integrated-shell-large"
+SHELL_LARGE_NAMES = {
     "bundles/bundle.properties": "2×2 Integrated Shell",
     "bundles/bundle_zh_CN.properties": "2×2 集成外壳",
 }
@@ -44,7 +44,7 @@ def test_jar_entries(fx):
 
     with zipfile.ZipFile(MOD_JAR) as archive:
         entries = set(archive.namelist())
-        sprite = archive.read("sprites/integrated-shell-2x2.png") if "sprites/integrated-shell-2x2.png" in entries else b""
+        sprite = archive.read("sprites/integrated-shell-large.png") if "sprites/integrated-shell-large.png" in entries else b""
         bundle_text = {
             bundle: archive.read(bundle).decode("utf-8")
             for bundle in BUNDLES
@@ -57,16 +57,16 @@ def test_jar_entries(fx):
     # the 2x2 shell has its own 64x64 placeholder sprite, not a copy of the
     # 1x1 sprite under another name
     size = struct.unpack(">II", sprite[16:24]) if len(sprite) >= 24 else None
-    check("jar.sprite-integrated-shell-2x2-size", size, (64, 64))
+    check("jar.sprite-integrated-shell-large-size", size, (64, 64))
 
     for bundle in BUNDLES:
         check(f"jar.bundle-{bundle.split('/')[-1]}", bundle in entries, True)
         text = bundle_text.get(bundle, "")
         language = "zh" if bundle.endswith("_zh_CN.properties") else "en"
-        check(f"jar.bundle-name-integrated-shell-2x2-{language}",
-              f"{SHELL_2X2_KEY}.name={SHELL_2X2_NAMES[bundle]}" in text, True)
-        check(f"jar.bundle-description-integrated-shell-2x2-{language}",
-              f"{SHELL_2X2_KEY}.description=" in text, True)
+        check(f"jar.bundle-name-integrated-shell-large-{language}",
+              f"{SHELL_LARGE_KEY}.name={SHELL_LARGE_NAMES[bundle]}" in text, True)
+        check(f"jar.bundle-description-integrated-shell-large-{language}",
+              f"{SHELL_LARGE_KEY}.description=" in text, True)
 
     # the build puts the mod manifest at the archive root; a JAR without it
     # would still load as a zip but never as a mod

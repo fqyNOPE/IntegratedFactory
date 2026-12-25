@@ -19,7 +19,7 @@ from verification.lib.checks import check, check_close
 PREFIX = "integrated-factory-"
 
 SHELL = PREFIX + "integrated-shell"
-SHELL_2X2 = PREFIX + "integrated-shell-2x2"
+SHELL_LARGE = PREFIX + "integrated-shell-large"
 CORE = PREFIX + "factory-core"
 ITEM_INPUT = PREFIX + "item-input-port"
 ITEM_OUTPUT = PREFIX + "item-output-port"
@@ -29,7 +29,7 @@ LIQUID_OUTPUT = PREFIX + "liquid-output-port"
 # runtime name -> block size; the map also documents the seven-block contract
 BLOCKS = {
     SHELL: 1,
-    SHELL_2X2: 2,
+    SHELL_LARGE: 2,
     CORE: 2,
     ITEM_INPUT: 1,
     ITEM_OUTPUT: 1,
@@ -47,7 +47,7 @@ def test_smoke(fx):
 
     # placement by (x, y): one case of each block, all on the same row
     anchors = {
-        SHELL_2X2: (6, 8),
+        SHELL_LARGE: (6, 8),
         SHELL: (8, 8),
         CORE: (12, 8),
         ITEM_INPUT: (16, 8),
@@ -65,8 +65,8 @@ def test_smoke(fx):
     for x in (6, 7):
         for y in (8, 9):
             observed = fx.read(x, y)
-            check(f"smoke.shell2x2-tile-{x}-{y}-center", (observed["centerX"], observed["centerY"]), (6, 8))
-            check(f"smoke.shell2x2-tile-{x}-{y}-block", observed["building"]["block"], SHELL_2X2)
+            check(f"smoke.shell-large-tile-{x}-{y}-center", (observed["centerX"], observed["centerY"]), (6, 8))
+            check(f"smoke.shell-large-tile-{x}-{y}-block", observed["building"]["block"], SHELL_LARGE)
 
     # a 2x2 block is anchored on its lower-left tile: all four tiles are one building
     for x in (12, 13):
