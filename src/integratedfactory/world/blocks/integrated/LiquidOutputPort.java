@@ -100,19 +100,19 @@ public class LiquidOutputPort extends Block{
 
         @Override
         public void draw(){
-            super.draw();
-
             if(filter == null){
                 //the vanilla sorter marks an unset filter with the cross overlay
                 Draw.rect("cross-full", x, y);
             }else{
-                //an inset square keeps the port's own sprite readable around the icon
-                Draw.color(Pal.darkerMetal);
-                Fill.square(x, y, tilesize / 2f - 1.4f);
+                //fill the whole tile behind the sprite, as vanilla Sorter does
                 Draw.color(filter.color);
-                Fill.square(x, y, tilesize / 2f - 2f);
+                Fill.square(x, y, tilesize / 2f - 0.00001f);
                 Draw.color();
             }
+
+            //the sprite's transparent centre reveals the fill; drawing it last
+            //keeps its shaded frame on top instead of covering it with an inset box
+            super.draw();
         }
 
         @Override

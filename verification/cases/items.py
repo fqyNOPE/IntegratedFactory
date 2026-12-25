@@ -1,17 +1,23 @@
-"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26, #31, #34, #35).
+"""Item routing and output filtering of an integrated factory (tasks #7, #17, #26, #31, #34, #35, #37).
 
 A formed structure has one cache, the core, and this module observes each leg of
 the path from the game side:
 
 * a neighbour pushes items into an item input port, up to 20 of each item;
+* task #37: an item input port hands one item of a held kind to the core only
+  while the live core stock of that kind is below ``itemCapacity / 2 - 1``
+  (below 49 of 100). One move then reaches at most 49, strictly below the 50
+  output threshold. A blocked kind waits in the port without stopping another
+  kind or another port, and the stock is read again before every move;
 * the core pulls one item per held kind per port every tick (60 items/s) into its
   own cache, then hands one item per kind per tick to every factory whose
   ``block.consumesItem(item)`` is true, so an item the cache cannot hold waits in
   the port and an item no factory wants waits in the core;
-* the core collects the factory's ``outputItems`` into its own cache first, and
-  an output port only forwards what the core hands over: one item per port per
-  tick (60 items/s), an empty filter accepts every item and a filter is a
-  whitelist, including for items already cached in the port when the filter
+* the core collects the factory's ``outputItems`` into its own cache first; that
+  collection is not capped by the input ceiling and may still raise a kind from
+  49 to 50. An output port only forwards what the core hands over: one item per
+  port per tick (60 items/s), an empty filter accepts every item and a filter is
+  a whitelist, including for items already cached in the port when the filter
   changes;
 * task #35: the core hands an item kind to an output port only while its own
   stock of that kind is at least half of its 100-per-kind capacity, i.e. 50,
@@ -38,9 +44,9 @@ deterministic.
     python verification/run.py items
 
 must exit 0 and print every ``PASS`` assertion, including the filter-change
-cases ``item_filter_change.*`` and ``item_filter_switch_back.*``. Every case
-starts with ``fx.reset(...)``, so no case observes the world left by an earlier
-one.
+cases ``item_filter_change.*`` and ``item_filter_switch_back.*`` and the input
+ceiling cases ``item_input_cap.*``. Every case starts with ``fx.reset(...)``, so
+no case observes the world left by an earlier one.
 """
 
 from verification.lib.checks import check, check_true
@@ -1470,3 +1476,307 @@ def test_item_output_core_full_and_blocked_recovery(fx):
         check(f"item_core_full.{item}-recovered-core-49", core.get(item, 0), 49)
         check(f"item_core_full.{item}-recovered-conserved",
               receiver.get(item, 0) + out.get(item, 0) + core.get(item, 0), 100)
+
+
+# task #37: an item input port stops once the live core stock of that kind
+# reaches 49, one below the 50 output gate. A 2x2 graphite-press fits the 4x4
+# interior of the 8x8 frame; its default per-kind capacity is 10 and it consumes
+# coal, so seeding it with 9 makes the next factory feed observable in two ticks.
+INPUT_CAP = 49
+INPUT_CAP_PRESS_SEED = 9
+
+
+def place_input_cap_structure(fx, factory=None, factory_anchor=None):
+    """Builds the 8x8 frame with core, both input ports, output port and container.
+
+    The unfiltered output port sits on the top band with a container against it,
+    so any item that leaves the core is visible both in the port and outside the
+    structure. ``factory`` optionally fills the interior at ``factory_anchor``.
+    """
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
+    fx.place(INPUT_B[0], INPUT_B[1], ITEM_INPUT)
+    fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
+    fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    if factory is not None:
+        fx.place(factory_anchor[0], factory_anchor[1], factory)
+    fx.tick(1)
+
+
+def input_cap_inventory(fx, label, factory_anchor=None):
+    """Prints and returns the core, both input ports, output, receiver and factory items."""
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
+    a = port_state(fx, INPUT_A)["items"]
+    b = port_state(fx, INPUT_B)["items"]
+    out = port_state(fx, OUTPUT)["items"]
+    receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
+    factory = fx.building(factory_anchor[0], factory_anchor[1])["items"] if factory_anchor else {}
+    print(
+        f"OBS {label} core={core} inputA={a} inputB={b} port={out} "
+        f"receiver={receiver} factory={factory}"
+    )
+    return core, a, b, out, receiver, factory
+
+
+def test_item_input_cap_ceiling(fx):
+    """An input port stops at 49: 60 copper leaves 11 in the port and zero outside.
+
+    An empty core takes exactly 49 of the 60 copper over 49 ticks and then the
+    port's live stock check refuses every later deposit. The core never reaches
+    the old 50 output gate, so neither the unfiltered port nor the adjacent
+    container receives anything. A core already at 49 keeps both its 49 and the
+    port's 5 for as long as the input side is the only source.
+    """
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    check("item_input_cap.ceiling-formed", core_state(fx)["formed"], True)
+
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 60})
+    fx.tick(70)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.empty-core")
+    check("item_input_cap.empty-core-stops-at-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.empty-core-port-keeps-11", a.get("copper", 0), 11)
+    check("item_input_cap.empty-core-output-empty", out.get("copper", 0), 0)
+    check("item_input_cap.empty-core-receiver-empty", receiver.get("copper", 0), 0)
+    check("item_input_cap.empty-core-conserved",
+          core.get("copper", 0) + a.get("copper", 0) + b.get("copper", 0)
+          + out.get("copper", 0) + receiver.get("copper", 0), 60)
+
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": INPUT_CAP})
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 5})
+    fx.tick(10)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.full-at-49")
+    check("item_input_cap.at-49-core-stays-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-49-port-keeps-5", a.get("copper", 0), 5)
+    check("item_input_cap.at-49-output-empty", out.get("copper", 0), 0)
+    check("item_input_cap.at-49-receiver-empty", receiver.get("copper", 0), 0)
+    check("item_input_cap.at-49-conserved",
+          core.get("copper", 0) + a.get("copper", 0) + b.get("copper", 0)
+          + out.get("copper", 0) + receiver.get("copper", 0), 54)
+
+
+def test_item_input_cap_refill_boundary(fx):
+    """From 48 exactly one item enters; with two ports only one of them supplies it.
+
+    The first tick moves the port's only copper to the core (48 -> 49). Restocking
+    the port does not let another item enter while the core stays at 49. With two
+    input ports holding one copper each and the core at 48, the live stock is read
+    again after the first move, so the second port keeps its item and the core
+    ends at 49 instead of crossing the output gate.
+    """
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    check("item_input_cap.refill-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 48})
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 1})
+    fx.tick(1)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.from-48")
+    check("item_input_cap.from-48-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.from-48-port-empty", a.get("copper", 0), 0)
+    check("item_input_cap.from-48-output-empty", out.get("copper", 0), 0)
+    check("item_input_cap.from-48-receiver-empty", receiver.get("copper", 0), 0)
+
+    # Refill the port after the core has reached 49: the next tick must not take
+    # another item while the input side is the only source.
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 3})
+    fx.tick(1)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-49-restocked")
+    check("item_input_cap.at-49-no-refill-core", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-49-no-refill-port", a.get("copper", 0), 3)
+    check("item_input_cap.at-49-no-refill-output", out.get("copper", 0), 0)
+    check("item_input_cap.at-49-no-refill-receiver", receiver.get("copper", 0), 0)
+    fx.tick(1)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-49-restocked-second")
+    check("item_input_cap.at-49-stays-core", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-49-stays-port", a.get("copper", 0), 3)
+
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    check("item_input_cap.two-inputs-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 48})
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 1})
+    fx.set(INPUT_B[0], INPUT_B[1], items={"copper": 1})
+    fx.tick(1)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.two-inputs")
+    acount, bcount = a.get("copper", 0), b.get("copper", 0)
+    check("item_input_cap.two-inputs-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.two-inputs-total-1", acount + bcount, 1)
+    check("item_input_cap.two-inputs-one-retains", sorted([acount, bcount]), [0, 1])
+    check("item_input_cap.two-inputs-output-empty", out.get("copper", 0), 0)
+    check("item_input_cap.two-inputs-receiver-empty", receiver.get("copper", 0), 0)
+    check("item_input_cap.two-inputs-conserved",
+          core.get("copper", 0) + acount + bcount + out.get("copper", 0)
+          + receiver.get("copper", 0), 50)
+
+
+def test_item_input_cap_output_gate(fx):
+    """The 50 gate still sends one item first; input cannot then refill to 50.
+
+    With the core at 50 and the input port holding 5, the deposit step refuses
+    because the live stock is not below 49. The unchanged route step moves one
+    item to the unfiltered port, which pushes it to the container in the same
+    tick. The core is then at 49, where every later deposit refuses and the
+    route step sends nothing more: only that first output ever arrives.
+
+    A copper stock stuck at 49 does not block lead in the same port. Lead starts
+    at 0 and reaches 49, one item per tick, while copper and its 5 port items
+    stay put on the input side.
+    """
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    check("item_input_cap.at-50-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": ITEM_GATE})
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 5})
+    fx.tick(1)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-50-first-tick")
+    check("item_input_cap.at-50-first-tick-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-50-first-tick-input-kept", a.get("copper", 0), 5)
+    check("item_input_cap.at-50-first-tick-port-empty", out.get("copper", 0), 0)
+    check("item_input_cap.at-50-first-tick-receiver-1", receiver.get("copper", 0), 1)
+
+    fx.tick(10)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-50-later")
+    check("item_input_cap.at-50-later-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-50-later-input-kept", a.get("copper", 0), 5)
+    check("item_input_cap.at-50-later-port-empty", out.get("copper", 0), 0)
+    check("item_input_cap.at-50-later-receiver-1", receiver.get("copper", 0), 1)
+    check("item_input_cap.at-50-conserved",
+          core.get("copper", 0) + a.get("copper", 0) + b.get("copper", 0)
+          + out.get("copper", 0) + receiver.get("copper", 0), 55)
+
+    fx.reset(48, 48)
+    place_input_cap_structure(fx)
+    check("item_input_cap.other-kind-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": INPUT_CAP})
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 5, "lead": 50})
+    fx.tick(60)
+    core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.other-kind")
+    check("item_input_cap.blocked-copper-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.blocked-copper-port-keeps-5", a.get("copper", 0), 5)
+    check("item_input_cap.other-lead-core-49", core.get("lead", 0), INPUT_CAP)
+    check("item_input_cap.other-lead-port-keeps-1", a.get("lead", 0), 1)
+    check("item_input_cap.other-kinds-output-empty", sum(out.values()), 0)
+    check("item_input_cap.other-kinds-receiver-empty",
+          sum(receiver.values()), 0)
+    check("item_input_cap.other-copper-conserved",
+          core.get("copper", 0) + a.get("copper", 0) + b.get("copper", 0)
+          + out.get("copper", 0) + receiver.get("copper", 0), 54)
+    check("item_input_cap.other-lead-conserved",
+          core.get("lead", 0) + a.get("lead", 0) + b.get("lead", 0)
+          + out.get("lead", 0) + receiver.get("lead", 0), 50)
+
+
+def test_item_input_cap_internal_consumer(fx):
+    """An internal consumer lowers the core, then the port refills it to 49 only.
+
+    The graphite-press consumes coal and is seeded with 9 of its 10-item
+    capacity. From core 49 the deposit step refuses, the feed step gives one coal
+    to the press and the core drops to 48. On the next tick the deposit step sees
+    48, refills the core to 49 and the press is full, so the coal stays at 49 in
+    the core and the input port keeps 4. Nothing goes to the unfiltered output
+    port or its container; the 63 coal of the three seeded inventories is conserved.
+    """
+    fx.reset(48, 48)
+    place_input_cap_structure(fx, GRAPHITE_PRESS, SMELTER_ANCHOR)
+    check("item_input_cap.consumer-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={COAL: INPUT_CAP})
+    fx.set(INPUT_A[0], INPUT_A[1], items={COAL: 5})
+    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], items={COAL: INPUT_CAP_PRESS_SEED})
+    fx.tick(1)
+    core, a, b, out, receiver, factory = input_cap_inventory(
+        fx, "item_input_cap.consumer-first-tick", SMELTER_ANCHOR
+    )
+    check("item_input_cap.consumer-core-drops-48", core.get(COAL, 0), 48)
+    check("item_input_cap.consumer-input-held-5", a.get(COAL, 0), 5)
+    check("item_input_cap.consumer-factory-10", factory.get(COAL, 0), 10)
+    check("item_input_cap.consumer-output-empty", out.get(COAL, 0), 0)
+    check("item_input_cap.consumer-receiver-empty", receiver.get(COAL, 0), 0)
+    check("item_input_cap.consumer-conserved",
+          core.get(COAL, 0) + a.get(COAL, 0) + b.get(COAL, 0) + factory.get(COAL, 0)
+          + out.get(COAL, 0) + receiver.get(COAL, 0), 63)
+
+    fx.tick(1)
+    core, a, b, out, receiver, factory = input_cap_inventory(
+        fx, "item_input_cap.consumer-refill", SMELTER_ANCHOR
+    )
+    check("item_input_cap.consumer-refill-core-49", core.get(COAL, 0), INPUT_CAP)
+    check("item_input_cap.consumer-refill-input-4", a.get(COAL, 0), 4)
+    check("item_input_cap.consumer-refill-factory-10", factory.get(COAL, 0), 10)
+    check("item_input_cap.consumer-refill-output-empty", out.get(COAL, 0), 0)
+    check("item_input_cap.consumer-refill-receiver-empty", receiver.get(COAL, 0), 0)
+    check("item_input_cap.consumer-refill-conserved",
+          core.get(COAL, 0) + a.get(COAL, 0) + b.get(COAL, 0) + factory.get(COAL, 0)
+          + out.get(COAL, 0) + receiver.get(COAL, 0), 63)
+
+    fx.tick(3)
+    core, a, b, out, receiver, factory = input_cap_inventory(
+        fx, "item_input_cap.consumer-stays", SMELTER_ANCHOR
+    )
+    check("item_input_cap.consumer-stays-core-49", core.get(COAL, 0), INPUT_CAP)
+    check("item_input_cap.consumer-stays-input-4", a.get(COAL, 0), 4)
+    check("item_input_cap.consumer-stays-factory-10", factory.get(COAL, 0), 10)
+    check("item_input_cap.consumer-stays-output-empty", out.get(COAL, 0), 0)
+    check("item_input_cap.consumer-stays-receiver-empty", receiver.get(COAL, 0), 0)
+
+
+def test_item_input_cap_factory_collection(fx):
+    """Factory products still cross the old collection path and reach 50 and output.
+
+    A real separator craft with the fixed seed produces its first lead after 35
+    ticks. The core floor is 49 lead and the item input port holds 5 lead: the
+    deposit and route steps both stay still. When the separator's lead is
+    collected the core rises to 50, the unchanged route step sends one lead to
+    the unfiltered output port, and the port pushes it to the adjacent container.
+    The core is back at 49 and the input port still holds its 5: the input ceiling
+    did not cap factory collection, and all 55 lead is conserved.
+    """
+    fx.reset(48, 48)
+    place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True)
+    fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
+    fx.place(INPUT_B[0], INPUT_B[1], ITEM_INPUT)
+    fx.tick(1)
+    check("item_input_cap.factory-output-formed", core_state(fx)["formed"], True)
+
+    fx.set(
+        SEPARATOR_ANCHOR[0],
+        SEPARATOR_ANCHOR[1],
+        liquids={"slag": SEPARATOR_SLAG},
+        fields={"seed": SEPARATOR_SEED},
+    )
+    fx.set(INPUT_A[0], INPUT_A[1], items={"lead": 5})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"lead": INPUT_CAP})
+    fx.tick(35)
+    factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1])
+    check("item_input_cap.factory-output-first-craft", factory["items"].get("lead", 0), 1)
+    check("item_input_cap.factory-output-before-collect-core",
+          fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("lead", 0), INPUT_CAP)
+
+    fx.tick(1)
+    core, a, b, out, receiver, factory = input_cap_inventory(
+        fx, "item_input_cap.factory-output", SEPARATOR_ANCHOR
+    )
+    check("item_input_cap.factory-output-collected-core-49", core.get("lead", 0), INPUT_CAP)
+    check("item_input_cap.factory-output-input-kept-5", a.get("lead", 0), 5)
+    check("item_input_cap.factory-output-port-empty", out.get("lead", 0), 0)
+    check("item_input_cap.factory-output-receiver-one", receiver.get("lead", 0), 1)
+    check("item_input_cap.factory-output-factory-empty", factory.get("lead", 0), 0)
+    check("item_input_cap.factory-output-conserved",
+          core.get("lead", 0) + a.get("lead", 0) + b.get("lead", 0) + factory.get("lead", 0)
+          + out.get("lead", 0) + receiver.get("lead", 0), 55)
+
+    fx.tick(2)
+    core, a, b, out, receiver, factory = input_cap_inventory(
+        fx, "item_input_cap.factory-output-stays", SEPARATOR_ANCHOR
+    )
+    check("item_input_cap.factory-output-stays-core-49", core.get("lead", 0), INPUT_CAP)
+    check("item_input_cap.factory-output-stays-input-5", a.get("lead", 0), 5)
+    check("item_input_cap.factory-output-stays-receiver-1", receiver.get("lead", 0), 1)
+    check("item_input_cap.factory-output-stays-port-empty", out.get("lead", 0), 0)
+    check("item_input_cap.factory-output-stays-factory-empty", factory.get("lead", 0), 0)

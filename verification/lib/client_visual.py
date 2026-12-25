@@ -69,6 +69,9 @@ SCREENSHOT_WAIT = 30.0
 # game's "effects" setting on and off.
 FX_ON_SHOT = "visual-transfer-fx-on"
 FX_OFF_SHOT = "visual-transfer-fx-off"
+# the two filter states of the status scene (same camera, two different ticks)
+STATUS_SHOT = "visual-status-empty-filter"
+FILTER_SHOT = "visual-status-filtered"
 
 # Pixel regions of the comparison, in world/screenshot pixels. The probe logs
 # the two building centres in world pixels and the runner maps them 1:1 because
@@ -117,9 +120,11 @@ DOME_FRAME_COVERAGE = 0.7
 DOME_GRID_COVERAGE = 0.35
 DOME_SEARCH_RADIUS = 5
 DOME_GRID_SEARCH_RADIUS = 2
-# the shell sprite's flat body colour, and the tolerance that keeps stone floor,
-# the dome fill and the smelter's grey-blue out of the shell band
-DOME_SHELL_TOLERANCE = 20
+# the three flat colours of the current shell sprites (coral body, light top
+# plate, dark edge), and the tolerance that keeps stone floor, the dome fill and
+# the smelter's grey-blue out of the shell band
+DOME_SHELL_COLORS = ((234, 136, 120), (254, 179, 128), (188, 84, 82))
+DOME_SHELL_TOLERANCE = 8
 
 
 class VisualError(RuntimeError):
@@ -163,6 +168,9 @@ _DOME = re.compile(
     r"\[probe\] DOME tilesize=(\d+(?:\.\d+)?) bounds=(-?\d+),(-?\d+),(\d+),(\d+) thickness=(\d+) "
     r"outer=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+) "
     r"inner=(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)"
+)
+_FILTER_PORTS = re.compile(
+    r"\[probe\] FILTER_PORTS item=(-?[\d.]+),(-?[\d.]+) liquid=(-?[\d.]+),(-?[\d.]+)"
 )
 
 
@@ -209,6 +217,15 @@ def _parse(line, state):
             "thickness": int(values[5]),
             "outer": tuple(float(value) for value in values[6:10]),
             "inner": tuple(float(value) for value in values[10:14]),
+        }
+        return
+
+    match = _FILTER_PORTS.search(line)
+    if match is not None:
+        values = [float(value) for value in match.groups()]
+        state["filter_ports"] = {
+            "item": (values[0], values[1]),
+            "liquid": (values[2], values[3]),
         }
 
 
@@ -327,29 +344,25 @@ def _corridor_coverage(core_px, factory_px, bbox):
 def _shell_ish(rgb):
     """Whether a pixel can be part of the integrated shell sprite's flat body.
 
-    The body is the grey-blue ``(107, 114, 128)``; the stone floor around it is
-    darker and warmer, the dome fill tints the interior towards the state
-    colour, and the smelter's grey-blue is inside the interior, where only a
-    fraction of the structure's height is covered. The band test below filters
-    those out by requiring the colour over most of one tile.
+    The current shell sprites use the coral palette in ``DOME_SHELL_COLORS``;
+    the stone floor around them is neutral grey, the dome fill tints the
+    interior towards the state colour, and factory sprites have their own
+    palettes inside the interior. A small colour tolerance absorbs the
+    renderer's blending without letting those other pixels into the band.
     """
-    red, green, blue = rgb
-    return (
-        red > 100
-        and blue > 115
-        and abs(red - green) < DOME_SHELL_TOLERANCE
-        and blue >= red
+    return any(
+        max(abs(channel - reference) for channel, reference in zip(rgb, colour)) <= DOME_SHELL_TOLERANCE
+        for colour in DOME_SHELL_COLORS
     )
 
 
 def _shell_edges(image, rect):
     """The four visible outer edges of the shell band, in pixel coordinates.
 
-    The classifier sees the sprite's flat body, which stops short of the visible
-    edge on every side: the sprite's own dark border covers the last source
-    pixel, and at ``tilesize`` 8 that border plus the sprite's blended rim is
-    about 1.5 image pixels. The returned value is the geometric edge, which is
-    what a rendered ``Lines`` line's position compares against.
+    The classifier's palette includes the sprites' dark border, so the first
+    and last matching pixels are the visible sprite on each side. Their centres
+    are half an image pixel inside the geometric edge, which is what a rendered
+    ``Lines`` line's position compares against.
     """
     x0, y0, width, height = rect
     left = top = None
@@ -370,7 +383,7 @@ def _shell_edges(image, rect):
             "the dome comparison cannot find the integrated shell band in "
             f"{image.path} inside {rect}; the structure bounds in [probe] DOME are wrong"
         )
-    return left - 1.5, right + 1.5, top - 1.5, bottom + 1.5
+    return left - 0.5, right + 0.5, top - 0.5, bottom + 0.5
 
 
 def _differs(first, second, x, y):
@@ -481,7 +494,97 @@ def _structure_rect(image, geometry, bounds):
     y0 = int(math.floor(min(top, bottom)))
     x1 = int(math.ceil(max(left, right)))
     y1 = int(math.ceil(max(top, bottom)))
-    return x0, y0, max(x1 - x0, 1), max(y1 - y0, 1)
+    # `_to_image_point` returns the pixel containing each boundary, so the
+    # maximum x/y is an inclusive pixel index too; include that closing row and
+    # column or the bottom shell edge is clipped out of the comparison.
+    return x0, y0, max(x1 - x0 + 1, 1), max(y1 - y0 + 1, 1)
+
+
+def _tile_rect(image, geometry, world):
+    """The image pixels covered by the tile whose centre is ``world``."""
+    tilesize = geometry["tilesize"]
+    scale_x = image.width / (geometry["map_width"] * tilesize)
+    scale_y = image.height / (geometry["map_height"] * tilesize)
+    cx, cy = _to_image_point(world, image, geometry)
+    width = max(1, int(round(tilesize * scale_x)))
+    height = max(1, int(round(tilesize * scale_y)))
+    # `_to_image_point` returns the pixel containing the point; the tile's
+    # eight-pixel square is centred on the point's half-pixel position.
+    return int(round(cx + 0.5 - width / 2.0)), int(round(cy + 0.5 - height / 2.0)), width, height
+
+
+def _compare_filter_fills(shots, geometry, ports):
+    """Checks that filtering changes only the transparent centre of each output port.
+
+    Vanilla ``Sorter`` paints the cross/filter colour first and draws the block
+    sprite last, so the opaque ring around the sprite's transparent centre stays
+    identical when a filter is selected. The mod's three-by-three-pixel inset
+    icon used to paint over that ring; this pixel check keeps the vanilla order.
+    """
+    by_label = {shot.label: shot for shot in shots}
+    empty = by_label.get(STATUS_SHOT)
+    filtered = by_label.get(FILTER_SHOT)
+    if empty is None or filtered is None:
+        raise VisualError(
+            f"the output-port filter comparison needs {STATUS_SHOT} and {FILTER_SHOT}; "
+            f"the probe announced {sorted(by_label)}"
+        )
+    if geometry is None:
+        raise VisualError("client probe did not log [probe] GEOMETRY; the filter tiles cannot be placed")
+    if not ports:
+        raise VisualError("client probe did not log [probe] FILTER_PORTS; the filter tiles cannot be placed")
+
+    empty_image = png.load(empty.path)
+    filtered_image = png.load(filtered.path)
+    if (empty_image.width, empty_image.height) != (filtered_image.width, filtered_image.height):
+        raise VisualError(
+            f"{empty.label} is {empty_image.width}x{empty_image.height} but {filtered.label} is "
+            f"{filtered_image.width}x{filtered_image.height}; the filter comparison needs one frame size"
+        )
+
+    results = {}
+    for kind in ("item", "liquid"):
+        world = ports.get(kind)
+        if world is None:
+            raise VisualError(f"client probe did not log the {kind} output port for the filter comparison")
+        empty_rect = _tile_rect(empty_image, geometry, world)
+        filtered_rect = _tile_rect(filtered_image, geometry, world)
+        if empty_rect != filtered_rect:
+            raise VisualError(
+                f"{kind} output port tile moved between screenshots: {empty_rect} vs {filtered_rect}"
+            )
+        x0, y0, width, height = empty_rect
+        hole_x = max(1, width // 4)
+        hole_y = max(1, height // 4)
+        inner_x0, inner_x1 = width // 2 - hole_x, width // 2 + hole_x
+        inner_y0, inner_y1 = height // 2 - hole_y, height // 2 + hole_y
+        ring_differences = inner_differences = 0
+        for row in range(height):
+            for col in range(width):
+                left = empty_image.pixel(x0 + col, y0 + row)
+                right = filtered_image.pixel(x0 + col, y0 + row)
+                if sum(abs(left[index] - right[index]) for index in range(3)) <= 20:
+                    continue
+                if inner_x0 <= col < inner_x1 and inner_y0 <= row < inner_y1:
+                    inner_differences += 1
+                else:
+                    ring_differences += 1
+        results[kind] = {
+            "tile": empty_rect,
+            "ring_differences": ring_differences,
+            "inner_differences": inner_differences,
+        }
+        if ring_differences:
+            raise VisualError(
+                f"{filtered.label}: the {kind} output port changed {ring_differences} opaque ring pixels "
+                f"when its filter was applied (tile={empty_rect}); the fill or cross is covering the sprite"
+            )
+        if inner_differences == 0:
+            raise VisualError(
+                f"{filtered.label}: the {kind} output port did not change its transparent centre "
+                f"when its filter was applied (tile={empty_rect})"
+            )
+    return results
 
 
 def _compare_dome(shots, geometry, dome):
@@ -811,6 +914,7 @@ def run(verbose=False):
         "actions": [],
         "geometry": None,
         "dome": None,
+        "filter_ports": None,
         "lines": deque(maxlen=2000),
         "eof": threading.Event(),
         "lock": threading.Lock(),
@@ -893,6 +997,8 @@ def run(verbose=False):
     pixel_diffs = _compare_transfer_fx(screenshots, state["geometry"])
     # task #28: the dome has to sit on the shell sprites, proven in pixels
     pixel_diffs["dome"] = _compare_dome(screenshots, state["geometry"], state["dome"])
+    # output-port filter fills must stay behind the port sprite, like vanilla Sorter
+    pixel_diffs["filters"] = _compare_filter_fills(screenshots, state["geometry"], state["filter_ports"])
 
     if verbose:
         print(f"client log: {log_path}")

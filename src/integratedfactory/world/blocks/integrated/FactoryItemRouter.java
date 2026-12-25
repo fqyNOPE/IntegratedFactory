@@ -20,9 +20,12 @@ import static mindustry.Vars.*;
  * <ul>
  * <li>{@link #depositInputs(FactoryCore.FactoryCoreBuild)} moves one item of
  * every kind held by an item input port of the rectangle (frame or interior)
- * into the core cache. An item the cache cannot hold stays in the port and does
- * not stop the other items of the same port: an item that nobody wants is never
- * dropped.</li>
+ * into the core cache, but only while the live core stock of that kind is below
+ * {@code itemCapacity / 2 - 1} (below 49 of 100). One move therefore reaches at
+ * most 49, strictly below the output threshold of 50. A kind at or above that
+ * input ceiling stays in the port and does not stop the other kinds or ports,
+ * and the stock is read again before every move: an item that nobody wants is
+ * never dropped. Factory collection does not use this ceiling.</li>
  * <li>{@link #feedFactories(FactoryCore.FactoryCoreBuild)} moves one item of
  * every kind in the core cache to each interior factory that consumes it and
  * still accepts it. An item no factory wants waits in the core.</li>
@@ -68,8 +71,13 @@ public class FactoryItemRouter{
 
     /**
      * Moves at most one item of every held kind per input port into the core
-     * cache. The cache counts each kind, so a full kind only blocks its own
-     * moves; the item stays in the port until the cache has room again.
+     * cache, and only while the live core stock of that kind is less than
+     * {@code itemCapacity / 2 - 1}. With the core's 100-item capacity that means
+     * below 49: a move can raise the core to 49 at most, one below the unchanged
+     * 50 output threshold, so input alone never reaches the output gate. Each
+     * kind is checked afresh before its move, so a blocked kind does not stop
+     * the others and two ports cannot both fill the last slot. The item stays
+     * in the port until the core is low enough again.
      */
     public static void depositInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -80,7 +88,8 @@ public class FactoryItemRouter{
 
             for(Item item : content.items()){
                 if(port.items.get(item) <= 0) continue;
-                if(core.items.get(item) >= core.block.itemCapacity) continue;
+                //one move from 48 reaches 49, still strictly below the 50 output gate
+                if(core.items.get(item) >= core.block.itemCapacity / 2 - 1) continue;
 
                 port.removeStack(item, 1);
                 core.items.add(item, 1);

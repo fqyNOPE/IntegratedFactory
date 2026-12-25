@@ -192,6 +192,24 @@ def test_visual_filter_ui(fx):
     checks.check("visual_filter_ui", items.get("actual"), items.get("expected"))
 
 
+def test_visual_filter_rendering(fx):
+    """The filter must fill the transparent centre without painting over the port sprite."""
+    result = probe()
+    filters = result.pixel_diffs.get("filters")
+    if not filters:
+        raise checks.CheckFailed("client runner did not report the output-port filter pixel comparison")
+    for label in ("item", "liquid"):
+        stats = filters.get(label)
+        if not stats:
+            raise checks.CheckFailed(f"client runner did not report the {label} output-port filter comparison")
+        print(
+            f"FILTER {label} tile={stats['tile']} "
+            f"ring-differences={stats['ring_differences']} inner-differences={stats['inner_differences']}"
+        )
+        checks.check(f"visual_filter_rendering.{label}.ring-differences", stats["ring_differences"], 0)
+        checks.check_true(f"visual_filter_rendering.{label}.inner-differences", stats["inner_differences"] > 0)
+
+
 def test_visual_dual_core(fx):
     """AC-16: a second core stalls the interior factory; removing it recovers both."""
     result = probe()

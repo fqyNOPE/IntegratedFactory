@@ -476,7 +476,12 @@ public final class VisualProbe{
             require(core.formed && core.fxTick - startTick == 600 && core.barRebuilds == rebuilds,
                 "bars-stable", "ticks=" + (core.fxTick - startTick) + " rebuilds=" + (core.barRebuilds - rebuilds));
             core.liquids.set(Liquids.slag, 100f);
-            require(Math.abs(fraction(slagBar) - 0.2f) < 0.0001f, "bars-live", fraction(slagBar));
+            //the core divides its bar by the live per-liquid capacity, so derive
+            //the expected fraction from the block instead of repeating 500-era numbers
+            float expected = 100f / core.block.liquidCapacity;
+            float actual = fraction(slagBar);
+            require(Math.abs(actual - expected) < 0.0001f, "bars-live",
+                "actual=" + actual + " expected=" + expected);
             slagBar = null;
             Vars.world.tile(DOME_X + 4, DOME_Y).build.configureAny(Liquids.oil);
         }else if(tick > TICK_BAR_END){
@@ -842,6 +847,11 @@ public final class VisualProbe{
         require(itemPort.config() == null, "filter-cleared", name(itemPort.config()));
         itemPort.configureAny(Items.copper);
         require(itemPort.config() == Items.copper, "filter-reapplied", name(itemPort.config()));
+
+        //the runner compares the rendered tile outlines in the two status
+        //screenshots: the filter must only change the transparent centre
+        Log.info("[probe] FILTER_PORTS item=@,@ liquid=@,@",
+            itemPort.x, itemPort.y, liquidPort.x, liquidPort.y);
     }
 
     /** The configured icons are the ones the second screenshot must render. */
