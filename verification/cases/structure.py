@@ -44,6 +44,10 @@ MAX_SIZE = 16
 # state fields FactoryCore.FactoryCoreBuild exposes, read through the fixture
 STATE_FIELDS = ("formed", "failReason", "boundsX", "boundsY", "boundsWidth", "boundsHeight")
 
+# Runtime-only probe fields: scanCount counts actual scanStructure() calls and
+# lastChange records the world.tileChanges of the last scan (never of a remote change).
+PROBE_FIELDS = STATE_FIELDS + ("scanCount", "lastChange")
+
 NONE = "NONE"
 SIZE_OUT_OF_RANGE = "SIZE_OUT_OF_RANGE"
 FRAME_GAP = "FRAME_GAP"
@@ -74,6 +78,16 @@ def core_state(fx, anchor):
     """Reads the six structure-state fields of the core at ``anchor``."""
     fields = fx.building(anchor[0], anchor[1], fields=STATE_FIELDS)["fields"]
     return fields
+
+
+def core_probe(fx, anchor):
+    """Reads structure state plus the scan count and lastChange probe fields."""
+    return fx.building(anchor[0], anchor[1], fields=PROBE_FIELDS)["fields"]
+
+
+def scan_count(fx, anchor):
+    """Number of actual scanStructure() calls on the core at ``anchor``."""
+    return fx.building(anchor[0], anchor[1], fields=("scanCount",))["fields"]["scanCount"]
 
 
 def bounds(state):
@@ -840,3 +854,367 @@ def test_team_power_isolation_preserved(fx):
     check_close("structure.team.power-isolation.press-status", press["status"], 0.0)
     check("structure.team.power-isolation.press-on-core", press["graph"], core["graph"])
     check("structure.team.power-isolation.beam-separate", press["graph"] != beam["graph"], True)
+
+
+# ---------------------------------------------------------------------------
+# Positional invalidation (task #39, P0)
+#
+# A formed core rescans only when a TileChangeEvent happens inside its +-16
+# read box; an unformed core also covers the fallback BFS dependency range its
+# last scan reported (connected frame-part bounding box plus an adjacent ring).
+# A core also rescans on a first scan or after a global reload.
+# scanCount counts the real scanStructure() calls; lastChange only follows
+# world.tileChanges when a scan actually happened. Every boundary point below
+# is a normal copper-wall place/remove in air, so the formed state must stay
+# valid while only the hit/miss scan count is observed.
+# ---------------------------------------------------------------------------
+
+
+def test_invalidation_formed_read_box(fx):
+    """A formed 16x16 core scans for in-box and +-16 changes, never for +-17 or remote ones."""
+    fx.reset(48, 48)
+    # 16x16 frame x20..35, y22..37; core anchor (24,22) -> box x8..40, y6..38 (all on-map)
+    place_frame(fx, 20, 22, 16, 16)
+    anchor = (24, 22)
+    fx.place(anchor[0], anchor[1], CORE)
+    fx.tick(1)
+
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.formed", state["formed"], True)
+    check("structure.invalidation.bounds", bounds(state), (20, 22, 16, 16))
+    check("structure.invalidation.first-scan", state["scanCount"], 1)
+    check("structure.invalidation.first-last-change", state["lastChange"] != -2, True)
+
+    # A stable tick neither scans nor changes lastChange.
+    before = core_probe(fx, anchor)
+    fx.tick(2)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.stable.no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.stable.last-change", state["lastChange"], before["lastChange"])
+
+    # Remote change far outside the box: neither scanCount nor lastChange follows.
+    before = core_probe(fx, anchor)
+    fx.place(45, 45, "copper-wall")
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.remote.place.no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.remote.place.last-change", state["lastChange"], before["lastChange"])
+    check("structure.invalidation.remote.place.still-formed", state["formed"], True)
+    fx.remove(45, 45)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.remote.remove.no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.remote.remove.last-change", state["lastChange"], before["lastChange"])
+
+    # Inclusive +-16 boundary: all four sides and all four corners hit exactly once.
+    hits = (
+        (40, 22), (24, 38), (8, 22), (24, 6),
+        (40, 38), (8, 6), (40, 6), (8, 38),
+    )
+    for x, y in hits:
+        before = scan_count(fx, anchor)
+        fx.place(x, y, "copper-wall")
+        fx.tick(1)
+        check(f"structure.invalidation.hit-{x}-{y}.place", scan_count(fx, anchor) - before, 1)
+        before = scan_count(fx, anchor)
+        fx.remove(x, y)
+        fx.tick(1)
+        check(f"structure.invalidation.hit-{x}-{y}.remove", scan_count(fx, anchor) - before, 1)
+
+    # One tile past the boundary on every side and at the corners: no scan.
+    misses = (
+        (41, 22), (24, 39), (7, 22), (24, 5),
+        (41, 38), (40, 39), (7, 6), (8, 5),
+    )
+    for x, y in misses:
+        before = core_probe(fx, anchor)
+        fx.place(x, y, "copper-wall")
+        fx.tick(1)
+        state = core_probe(fx, anchor)
+        check(f"structure.invalidation.miss-{x}-{y}.place", state["scanCount"], before["scanCount"])
+        check(f"structure.invalidation.miss-{x}-{y}.last-change", state["lastChange"], before["lastChange"])
+        fx.remove(x, y)
+        fx.tick(1)
+        state = core_probe(fx, anchor)
+        check(f"structure.invalidation.miss-{x}-{y}.remove", state["scanCount"], before["scanCount"])
+
+    # Several changes in one tick merge into one scan, even when a remote change is mixed in.
+    before = scan_count(fx, anchor)
+    fx.place(40, 22, "copper-wall")
+    fx.place(24, 38, "copper-wall")
+    fx.place(45, 45, "copper-wall")
+    fx.tick(1)
+    check("structure.invalidation.multi-change.place", scan_count(fx, anchor) - before, 1)
+    check("structure.invalidation.multi-change.still-formed", core_probe(fx, anchor)["formed"], True)
+    before = scan_count(fx, anchor)
+    fx.remove(40, 22)
+    fx.remove(24, 38)
+    fx.remove(45, 45)
+    fx.tick(1)
+    check("structure.invalidation.multi-change.remove", scan_count(fx, anchor) - before, 1)
+
+
+def test_invalidation_unformed_and_new_core(fx):
+    """An unformed core ignores remote changes, rescans in-box, and a new core scans first."""
+    fx.reset(48, 48)
+    anchor = (4, 4)
+    fx.place(anchor[0], anchor[1], CORE)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.unformed.first-scan", state["scanCount"], 1)
+    check("structure.invalidation.unformed.not-formed", state["formed"], False)
+    check("structure.invalidation.unformed.reason", state["failReason"], CORE_OFF_FRAME)
+
+    # Remote wall (45,45) is outside the bare core's box x0..20, y0..20.
+    before = core_probe(fx, anchor)
+    fx.place(45, 45, "copper-wall")
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.unformed.remote.no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.unformed.remote.last-change", state["lastChange"], before["lastChange"])
+    fx.remove(45, 45)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.unformed.remote.remove-no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.unformed.remote.remove-last-change", state["lastChange"], before["lastChange"])
+
+    # An in-box shell at (2,2) is the only changed tile for this core and does not attach it.
+    before = scan_count(fx, anchor)
+    fx.place(2, 2, SHELL)
+    fx.tick(1)
+    check("structure.invalidation.unformed.in-box.scan", scan_count(fx, anchor) - before, 1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.unformed.in-box.still-unformed", state["formed"], False)
+    check("structure.invalidation.unformed.in-box.reason", state["failReason"], CORE_OFF_FRAME)
+    before = scan_count(fx, anchor)
+    fx.remove(2, 2)
+    fx.tick(1)
+    check("structure.invalidation.unformed.in-box.remove-scan", scan_count(fx, anchor) - before, 1)
+
+    # Add the rest of an 8x8 frame around the existing core in one tick: one scan forms it.
+    before = scan_count(fx, anchor)
+    for x, y in frame_cells(4, 2, 8, 8):
+        if 4 <= x <= 5 and 4 <= y <= 5:
+            continue  # the existing core's 2x2 footprint
+        fx.place(x, y, SHELL)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.unformed.recover-scan", state["scanCount"] - before, 1)
+    check("structure.invalidation.unformed.recovered", state["formed"], True)
+    check("structure.invalidation.unformed.recovered-reason", state["failReason"], NONE)
+    check("structure.invalidation.unformed.recovered-bounds", bounds(state), (4, 2, 8, 8))
+
+    # A different map size is a world load: a freshly placed core still scans on its first tick.
+    fx.reset(64, 48)
+    fresh = (30, 20)
+    fx.place(fresh[0], fresh[1], CORE)
+    fx.tick(1)
+    state = core_probe(fx, fresh)
+    check("structure.invalidation.map-size.new-core-first-scan", state["scanCount"], 1)
+    check("structure.invalidation.map-size.new-core-state", state["failReason"], CORE_OFF_FRAME)
+
+
+def test_invalidation_shared_read_boxes(fx):
+    """Two side-by-side cores each invalidate independently; a shared tile hits both once."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    place_frame(fx, 10, 4, 8, 8)
+    left, right = (4, 7), (14, 4)
+    fx.place(left[0], left[1], CORE)
+    fx.place(right[0], right[1], CORE)
+    fx.tick(1)
+    for label, anchor in (("left", left), ("right", right)):
+        state = core_probe(fx, anchor)
+        check(f"structure.invalidation.shared.{label}-formed", state["formed"], True)
+        check(f"structure.invalidation.shared.{label}-first-scan", state["scanCount"], 1)
+
+    def counts():
+        return scan_count(fx, left), scan_count(fx, right)
+
+    # Shared tile (10,8) lies in both boxes: placing a port scans both exactly once.
+    before = counts()
+    fx.place(10, 8, ITEM_INPUT)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.place-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.place-right", after[1] - before[1], 1)
+    check("structure.invalidation.shared.place-left-formed", core_probe(fx, left)["formed"], True)
+    check("structure.invalidation.shared.place-right-formed", core_probe(fx, right)["formed"], True)
+
+    # Breaking the shared band invalidates both rectangles in one scan each.
+    before = counts()
+    fx.remove(10, 8)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.remove-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.remove-right", after[1] - before[1], 1)
+    for label, anchor in (("left", left), ("right", right)):
+        state = core_probe(fx, anchor)
+        check(f"structure.invalidation.shared.{label}-broken", state["formed"], False)
+        check(f"structure.invalidation.shared.{label}-broken-reason", state["failReason"], FRAME_GAP)
+
+    # Restoring the shared shell brings both back, each with its own bounds.
+    before = counts()
+    fx.place(10, 8, SHELL)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.restore-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.restore-right", after[1] - before[1], 1)
+    check("structure.invalidation.shared.restore-left-bounds", bounds(core_probe(fx, left)), (4, 4, 8, 8))
+    check("structure.invalidation.shared.restore-right-bounds", bounds(core_probe(fx, right)), (10, 4, 8, 8))
+
+    # Right-only tile (25,10): inside right's box x0..30,y0..20, outside left's x0..20.
+    before = counts()
+    fx.place(25, 10, "copper-wall")
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.right-only.place-left", after[0] - before[0], 0)
+    check("structure.invalidation.shared.right-only.place-right", after[1] - before[1], 1)
+    before = counts()
+    fx.remove(25, 10)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.right-only.remove-left", after[0] - before[0], 0)
+    check("structure.invalidation.shared.right-only.remove-right", after[1] - before[1], 1)
+
+    # Left-only tile (10,22): inside left's box y0..23, outside right's y0..20.
+    before = counts()
+    fx.place(10, 22, "copper-wall")
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.left-only.place-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.left-only.place-right", after[1] - before[1], 0)
+    before = counts()
+    fx.remove(10, 22)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.left-only.remove-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.left-only.remove-right", after[1] - before[1], 0)
+
+    # Far outside both boxes: neither rescans.
+    before = counts()
+    fx.place(35, 35, "copper-wall")
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.remote-left", after[0], before[0])
+    check("structure.invalidation.shared.remote-right", after[1], before[1])
+    fx.remove(35, 35)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.remote-remove-left", after[0], before[0])
+    check("structure.invalidation.shared.remote-remove-right", after[1], before[1])
+
+    # Same tick: shared hit + right-only hit + remote change -> one scan per hit core.
+    before = counts()
+    fx.place(10, 8, ITEM_INPUT)
+    fx.place(25, 10, "copper-wall")
+    fx.place(35, 35, "copper-wall")
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.multi-left", after[0] - before[0], 1)
+    check("structure.invalidation.shared.multi-right", after[1] - before[1], 1)
+    check("structure.invalidation.shared.multi-left-formed", core_probe(fx, left)["formed"], True)
+    check("structure.invalidation.shared.multi-right-formed", core_probe(fx, right)["formed"], True)
+
+
+def test_invalidation_unformed_fallback_range(fx):
+    """An unformed core tracks fallback's connected range plus one ring, then shrinks it.
+
+    The core sits at (30,30) and a connected shell bar reaches x50, 20 tiles
+    from the anchor (outside the +-16 candidate box). The old scan's BFS reads
+    that whole bar and reports SIZE_OUT_OF_RANGE with its bounding box, so a
+    change in the far part of the bar or on its adjacent edge must still scan.
+    """
+    fx.reset(80, 80)
+    anchor = (30, 30)
+    for x in range(32, 51):
+        fx.place(x, 30, SHELL)
+    fx.place(anchor[0], anchor[1], CORE)
+    fx.tick(1)
+
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.initial-scan", state["scanCount"], 1)
+    check("structure.invalidation.fallback.initial-not-formed", state["formed"], False)
+    check("structure.invalidation.fallback.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.invalidation.fallback.initial-bounds", bounds(state), (30, 30, 21, 2))
+
+    # Unrelated far change outside the expanded dependency (which reaches x51): no scan.
+    before = core_probe(fx, anchor)
+    fx.place(60, 60, "copper-wall")
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.remote.no-scan", state["scanCount"], before["scanCount"])
+    check("structure.invalidation.fallback.remote.last-change", state["lastChange"], before["lastChange"])
+    check("structure.invalidation.fallback.remote.bounds-unchanged", bounds(state), (30, 30, 21, 2))
+    fx.remove(60, 60)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.remote.remove-no-scan", state["scanCount"], before["scanCount"])
+
+    # Adjacent tile x51 is outside +-16 (max x46) but on the BFS bounding box's next ring.
+    before = core_probe(fx, anchor)
+    fx.place(51, 30, SHELL)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.adjacent-ring.scan", state["scanCount"] - before["scanCount"], 1)
+    check("structure.invalidation.fallback.adjacent-ring.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.invalidation.fallback.adjacent-ring.bounds", bounds(state), (30, 30, 22, 2))
+    before = core_probe(fx, anchor)
+    fx.remove(51, 30)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.adjacent-ring.remove-scan", state["scanCount"] - before["scanCount"], 1)
+    check("structure.invalidation.fallback.adjacent-ring.remove-bounds", bounds(state), (30, 30, 21, 2))
+
+    # Remove a far connected shell at x48 (outside +-16): fallback's component now
+    # ends at x47, so the result and the dependency both shrink.
+    before = core_probe(fx, anchor)
+    fx.remove(48, 30)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.connected-far.scan", state["scanCount"] - before["scanCount"], 1)
+    check("structure.invalidation.fallback.connected-far.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.invalidation.fallback.connected-far.bounds", bounds(state), (30, 30, 18, 2))
+
+    # The new dependency reaches x48 (bbox max 47 plus its adjacent ring). x49 is
+    # now outside, so removing that disconnected shell must not scan.
+    before = core_probe(fx, anchor)
+    fx.remove(49, 30)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.shrunk.outside-no-scan", state["scanCount"] - before["scanCount"], 0)
+    check("structure.invalidation.fallback.shrunk.outside-last-change", state["lastChange"], before["lastChange"])
+    check("structure.invalidation.fallback.shrunk.outside-bounds", bounds(state), (30, 30, 18, 2))
+
+    # x48 is inside the shrunk dependency (and adjacent to the connected bar): scan.
+    before = core_probe(fx, anchor)
+    fx.place(48, 30, SHELL)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.shrunk.inside-scan", state["scanCount"] - before["scanCount"], 1)
+    check("structure.invalidation.fallback.shrunk.inside-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.invalidation.fallback.shrunk.inside-bounds", bounds(state), (30, 30, 19, 2))
+
+    # Remove the bar and build a closed 8x8 frame around the same core in one tick.
+    before = core_probe(fx, anchor)
+    for x in list(range(32, 49)) + [50]:
+        fx.remove(x, 30)
+    for x, y in frame_cells(30, 28, 8, 8):
+        if 30 <= x <= 31 and 30 <= y <= 31:
+            continue  # the existing core's 2x2 footprint
+        fx.place(x, y, SHELL)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.recover-scan-once", state["scanCount"] - before["scanCount"], 1)
+    check("structure.invalidation.fallback.recovered", state["formed"], True)
+    check("structure.invalidation.fallback.recovered-reason", state["failReason"], NONE)
+    check("structure.invalidation.fallback.recovered-bounds", bounds(state), (30, 28, 8, 8))
+
+    # Once formed the dependency is just +-16 again: x49 no longer triggers a scan.
+    before = core_probe(fx, anchor)
+    fx.place(49, 30, "copper-wall")
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.invalidation.fallback.formed-scope.no-scan", state["scanCount"] - before["scanCount"], 0)
+    check("structure.invalidation.fallback.formed-scope.last-change", state["lastChange"], before["lastChange"])
+    check("structure.invalidation.fallback.formed-scope.still-formed", state["formed"], True)

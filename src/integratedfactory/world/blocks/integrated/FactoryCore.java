@@ -69,9 +69,11 @@ public class FactoryCore extends Block{
 
     /**
      * The core building. Its structure state is recomputed on the first tick
-     * after a tile change, using the same {@code world.tileChanges} hook as the
-     * vanilla BeamNode, and is exposed as plain fields so later tasks and the
-     * headless fixture can read it.
+     * after a tile change inside the dependency range reported by its last
+     * {@link FactoryStructure#scan} (or after a world load, a map size change,
+     * or a new core's first scan), instead of after any tile change in the
+     * world, and is exposed as plain fields so later tasks and the headless
+     * fixture can read it.
      */
     public class FactoryCoreBuild extends Building{
         /** Whether the last scan found a formed structure. */
@@ -80,8 +82,23 @@ public class FactoryCore extends Block{
         public FactoryStructure.FailReason failReason = FactoryStructure.FailReason.NONE;
         /** Bounding box of the connected structure from the last scan; zero before the first scan. */
         public int boundsX, boundsY, boundsWidth, boundsHeight;
-        /** {@code world.tileChanges} of the last scan; -2 forces a scan on the next tick. */
+        /** {@code world.tileChanges} of the last actual scan; -2 forces a scan on the next tick. Remote changes do not advance it. */
         public int lastChange = -2;
+        /** Runtime probe counter of actual {@link #scanStructure()} calls; never saved or synced. */
+        public transient int scanCount;
+        /** Tracker revision of the last scan or box check; separate from {@link #lastChange}, which only advances on a scan. */
+        private transient long seenRevision = -1;
+        /** World-load epoch last observed by this core. */
+        private transient int seenEpoch = -1;
+        /** Map size last observed by this core; a size change forces a scan. */
+        private transient int seenWidth = -1, seenHeight = -1;
+        /**
+         * Inclusive dependency rectangle from the last scan; invalid before the
+         * first scan. It is the +-16 candidate box, widened to the connected
+         * fallback search's bounding box plus one ring when no candidate formed.
+         */
+        private transient int dependencyMinX, dependencyMinY, dependencyMaxX = -1, dependencyMaxY;
+        private final transient FactoryStructure.Dependency scanDependency = new FactoryStructure.Dependency();
         /** Whether the last scan merged the interior's powered buildings into this graph. */
         public boolean powerMerged;
         /** The interior's powered buildings seen by the last scan, in tile order. */
@@ -141,9 +158,17 @@ public class FactoryCore extends Block{
             //one updateTile is one tick; the transfer and ambient windows below
             //compare against this counter, never against the scaled clock
             fxTick++;
-            if(lastChange != world.tileChanges){
-                lastChange = world.tileChanges;
+            if(lastChange == -2 || seenEpoch != StructureInvalidation.epoch()
+                || seenWidth != world.width() || seenHeight != world.height()
+                || StructureInvalidation.changedWithin(seenRevision, tile.x, tile.y)
+                || StructureInvalidation.changedWithinBox(seenRevision,
+                    dependencyMinX, dependencyMinY, dependencyMaxX, dependencyMaxY)){
                 scanStructure();
+            }else{
+                //The world changed only outside this core's dependency range:
+                //remember how far the tracker was checked so the next tick does
+                //not re-examine the same remote events, but do not touch lastChange.
+                markInvalidationObserved();
             }
 
             if(!mindustry.Vars.headless){
@@ -233,7 +258,14 @@ public class FactoryCore extends Block{
 
         /** Rescans the structure and merges or splits the power graph when its connection set changed. */
         public void scanStructure(){
-            FactoryStructure.Result result = FactoryStructure.scan(this);
+            scanCount++;
+            lastChange = world.tileChanges;
+            markInvalidationObserved();
+            FactoryStructure.Result result = FactoryStructure.scan(this, scanDependency);
+            dependencyMinX = scanDependency.minX;
+            dependencyMinY = scanDependency.minY;
+            dependencyMaxX = scanDependency.maxX;
+            dependencyMaxY = scanDependency.maxY;
             Seq<Building> inside = result.formed
                 ? FactoryPower.inside(this, result.x, result.y, result.width, result.height)
                 : new Seq<>();
@@ -273,6 +305,14 @@ public class FactoryCore extends Block{
             if(changed || cleared){
                 FactoryPower.reflow(this);
             }
+        }
+
+        /** Records the tracker revision, epoch and map size this core has now observed. */
+        private void markInvalidationObserved(){
+            seenRevision = StructureInvalidation.revision();
+            seenEpoch = StructureInvalidation.epoch();
+            seenWidth = world.width();
+            seenHeight = world.height();
         }
 
         private void clearRouting(){
@@ -315,6 +355,14 @@ public class FactoryCore extends Block{
             super.read(read, revision);
             clearRouting();
             lastChange = -2;
+            seenRevision = -1;
+            seenEpoch = -1;
+            seenWidth = -1;
+            seenHeight = -1;
+            dependencyMinX = 0;
+            dependencyMinY = 0;
+            dependencyMaxX = -1;
+            dependencyMaxY = 0;
         }
 
         @Override

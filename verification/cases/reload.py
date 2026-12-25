@@ -53,6 +53,7 @@ ITEM_FILTER = "silicon"
 LIQUID_FILTER = "ozone"
 
 STATE_FIELDS = ("formed", "failReason")
+PROBE_FIELDS = ("scanCount", "lastChange")
 FILTER_FIELD = ("filter",)
 
 
@@ -116,12 +117,21 @@ def test_save_reload(fx):
     check("reload.load-state", loaded["state"], "playing")
     check("reload.load-size", (loaded["width"], loaded["height"]), (48, 48))
 
+    # A loaded building is a new runtime object: the world load forces its first
+    # scan on the next tick, and its probe counter/lastChange start fresh.
+    loaded_probe = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=PROBE_FIELDS)["fields"]
+    check("reload.loaded.scan-count-reset", loaded_probe["scanCount"], 0)
+    check("reload.loaded.last-change-armed", loaded_probe["lastChange"], -2)
+
     # the first tick after load rescans; the second lets the port updates settle
     fx.tick(2)
     after = snapshot(fx)
+    after_probe = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1], fields=PROBE_FIELDS)["fields"]
 
     check("reload.formed", after["formed"], True)
     check("reload.reason", after["failReason"], "NONE")
+    check("reload.scanned-after-load", after_probe["scanCount"], 1)
+    check("reload.last-change-recorded", after_probe["lastChange"] != -2, True)
     check("reload.core-items", after["coreItems"], before["coreItems"])
     check("reload.core-items-total", after["coreItemsTotal"], before["coreItemsTotal"])
     for liquid, amount in before["coreLiquids"].items():

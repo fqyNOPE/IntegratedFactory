@@ -61,17 +61,57 @@ public class FactoryStructure{
         }
     }
 
+    /**
+     * Inclusive tile rectangle the latest scan actually depended on: the
+     * candidate/prefix window around the core anchor, expanded by the
+     * connected fallback search's bounding box plus one adjacent ring when no
+     * candidate formed. Filled by {@link #scan}; never saved or synced.
+     */
+    public static class Dependency{
+        public int minX, minY, maxX, maxY;
+
+        void set(int minX, int minY, int maxX, int maxY){
+            this.minX = minX;
+            this.minY = minY;
+            this.maxX = maxX;
+            this.maxY = maxY;
+        }
+
+        void include(int minX, int minY, int maxX, int maxY){
+            this.minX = Math.min(this.minX, minX);
+            this.minY = Math.min(this.minY, minY);
+            this.maxX = Math.max(this.maxX, maxX);
+            this.maxY = Math.max(this.maxY, maxY);
+        }
+    }
+
     private FactoryStructure(){
     }
 
     /** Scans the structure around {@code core} and returns whether it is formed. */
     public static Result scan(Building core){
+        return scan(core, null);
+    }
+
+    /**
+     * Same scan, also recording the inclusive rectangle the scan depended on
+     * into {@code dependency} when it is non-null.
+     */
+    public static Result scan(Building core, Dependency dependency){
         if(core == null || core.tile == null || !(core.block instanceof FactoryCore)){
+            if(dependency != null) dependency.set(0, 0, -1, -1);
             return new Result(false, FailReason.CORE_OFF_FRAME, 0, 0, 0, 0);
         }
 
         Tile start = core.tile;
         int mapWidth = world.width(), mapHeight = world.height();
+        if(dependency != null){
+            //Candidates and the prefix window only read this box around the anchor,
+            //including the extra anchor column/row used to find a neighbouring core.
+            dependency.set(
+                Math.max(0, start.x - maxSize), Math.max(0, start.y - maxSize),
+                Math.min(mapWidth - 1, start.x + maxSize), Math.min(mapHeight - 1, start.y + maxSize));
+        }
 
         //Only rectangles that intersect the core matter, and a candidate is at
         //most maxSize wide: the prefix tables cover just that local window.
@@ -195,7 +235,7 @@ public class FactoryStructure{
         }
 
         if(formedBest != null) return formedBest;
-        return fallback(start, failureBest, mapWidth, mapHeight);
+        return fallback(start, failureBest, mapWidth, mapHeight, dependency);
     }
 
     /** Inclusive rectangle sum over a prefix table whose local origin is {@code (originX, originY)}. */
@@ -271,7 +311,7 @@ public class FactoryStructure{
      * mass keeps the old out-of-range and detached-core reasons, and a missing
      * tile inside an otherwise valid-sized frame is still a frame gap.
      */
-    private static Result fallback(Tile start, Result failureBest, int mapWidth, int mapHeight){
+    private static Result fallback(Tile start, Result failureBest, int mapWidth, int mapHeight, Dependency dependency){
         boolean[] visited = new boolean[mapWidth * mapHeight];
         IntSeq queue = new IntSeq();
 
@@ -302,6 +342,14 @@ public class FactoryStructure{
         }
 
         int width = maxX - minX + 1, height = maxY - minY + 1;
+        if(dependency != null){
+            //The fallback's BFS reads every visited frame part and all four
+            //neighbours of each one; one ring around the visited bounding box
+            //also covers a new frame part that could join the component.
+            dependency.include(
+                Math.max(0, minX - 1), Math.max(0, minY - 1),
+                Math.min(mapWidth - 1, maxX + 1), Math.min(mapHeight - 1, maxY + 1));
+        }
         if(!framePartFound){
             //A complete-band candidate is meaningful even when the core is not
             //connected to that band (an interior core, or a multi-core rectangle).
