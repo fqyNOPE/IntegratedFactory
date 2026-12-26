@@ -1,5 +1,5 @@
 #the mod name as displayed in-game
-displayName: "Integrated Factory"
+displayName: "集成工厂"
 
 #the internal name of your mod
 name: "integrated-factory"
@@ -11,7 +11,7 @@ author: "fqyNOPE"
 main: "integratedfactory.IntegratedFactory"
 
 #the mod description as seen in the mod dialog
-description: "A Mindustry mod for building integrated production factories."
+description: "大型集成工厂，可自动为内部工厂供应物品和流体，收集产物。支持大部分模组工厂。"
 
 #the mod version
 version: 1.0
