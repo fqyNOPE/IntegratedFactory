@@ -13,15 +13,15 @@ public class Blocks{
 
     public static void load(){
         integratedShell = new IntegratedShell("integrated-shell"){{
-            requirements(Category.crafting, with(Items.copper, 5));
+            requirements(Category.crafting, with(Items.surgeAlloy, 8, Items.thorium, 8));
             health = 300;
             alwaysUnlocked = true;
         }};
 
         //four cells of the 1x1 shell: same category and unlock, four times the
-        //cost and health, and the same solid, insulated, non-logistics behavior
+        //health, and the same solid, insulated, non-logistics behavior
         integratedShellLarge = new IntegratedShell("integrated-shell-large"){{
-            requirements(Category.crafting, with(Items.copper, 20));
+            requirements(Category.crafting, with(Items.surgeAlloy, 12, Items.thorium, 12));
             health = 1200;
             alwaysUnlocked = true;
             size = 2;
