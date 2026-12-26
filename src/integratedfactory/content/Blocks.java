@@ -28,31 +28,31 @@ public class Blocks{
         }};
 
         factoryCore = new FactoryCore("factory-core"){{
-            requirements(Category.crafting, with(Items.copper, 60, Items.lead, 40, Items.silicon, 30));
+            requirements(Category.crafting, with(Items.silicon, 60, Items.surgeAlloy, 60));
             health = 600;
             alwaysUnlocked = true;
         }};
 
         itemInputPort = new ItemInputPort("item-input-port"){{
-            requirements(Category.crafting, with(Items.copper, 15, Items.lead, 10));
+            requirements(Category.crafting, with(Items.surgeAlloy, 10, Items.thorium, 10));
             health = 200;
             alwaysUnlocked = true;
         }};
 
         itemOutputPort = new ItemOutputPort("item-output-port"){{
-            requirements(Category.crafting, with(Items.copper, 15, Items.lead, 10));
+            requirements(Category.crafting, with(Items.surgeAlloy, 10, Items.thorium, 10));
             health = 200;
             alwaysUnlocked = true;
         }};
 
         liquidInputPort = new LiquidInputPort("liquid-input-port"){{
-            requirements(Category.crafting, with(Items.copper, 15, Items.metaglass, 10));
+            requirements(Category.crafting, with(Items.surgeAlloy, 10, Items.thorium, 10));
             health = 200;
             alwaysUnlocked = true;
         }};
 
         liquidOutputPort = new LiquidOutputPort("liquid-output-port"){{
-            requirements(Category.crafting, with(Items.copper, 15, Items.metaglass, 10));
+            requirements(Category.crafting, with(Items.surgeAlloy, 10, Items.thorium, 10));
             health = 200;
             alwaysUnlocked = true;
         }};
