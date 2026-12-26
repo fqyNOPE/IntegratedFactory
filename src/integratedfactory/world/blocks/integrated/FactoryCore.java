@@ -96,6 +96,33 @@ public class FactoryCore extends Block{
         public transient int componentScans;
         /** Runtime probe counter of frame-part tiles visited by this core's shared component BFSes; runtime only. */
         public transient int componentBfsVisits;
+        /**
+         * Runtime probe counter of candidate rectangle positions scored by
+         * this controller's own local loop (the ordinary single-controller
+         * path). Shared batches charge their rectangle positions to the
+         * controller that led the batch instead. Never saved or synced.
+         */
+        public transient long localCandidatePositions;
+        /**
+         * Runtime probe counter of candidate rectangle positions scored once
+         * in shared batches for this controller's stale cluster (charged to the
+         * cluster's first stale controller, never to a cached far controller).
+         * One position is charged however many stale members overlap it. Never
+         * saved or synced.
+         */
+        public transient long sharedCandidatePositions;
+        /**
+         * Runtime probe counter of times a shared-batch rectangle actually
+         * replaced this controller's best formed/failure candidate. A cached,
+         * unaffected controller receives none. Runtime only.
+         */
+        public transient long candidateUpdates;
+        /**
+         * Runtime probe counter of times this controller's own candidate
+         * outcome was recomputed, by its local loop or as a stale member of a
+         * shared batch. Runtime only.
+         */
+        public transient int candidateRecomputes;
         /** Tracker revision of the last scan or box check; separate from {@link #lastChange}, which only advances on a scan. */
         private transient long seenRevision = -1;
         /** World-load epoch last observed by this core. */
