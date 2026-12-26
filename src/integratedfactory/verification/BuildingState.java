@@ -176,6 +176,13 @@ final class BuildingState{
         if(value instanceof Enum<?> enumValue) return Jval.valueOf(enumValue.name());
         if(value instanceof Team team) return Jval.valueOf(team.name);
         if(value instanceof MappableContent content) return Jval.valueOf(content.name);
+        if(value instanceof Building building){
+            //Membership lists are exposed by tile anchor, so a case can compare
+            //which building joined or left without an identity-hash guess.
+            return Jval.valueOf(building.tile == null
+                ? "building:" + building.block.name
+                : "tile:" + building.tile.x + "," + building.tile.y);
+        }
         if(value instanceof Iterable<?> iterable){
             Jval array = Jval.newArray();
             int index = 0;

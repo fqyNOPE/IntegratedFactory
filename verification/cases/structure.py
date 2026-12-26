@@ -857,16 +857,21 @@ def test_team_power_isolation_preserved(fx):
 
 
 # ---------------------------------------------------------------------------
-# Positional invalidation (task #39, P0)
+# Local invalidation (tasks #39 and #43)
 #
-# A formed core rescans only when a TileChangeEvent happens inside its +-16
-# read box; an unformed core also covers the fallback BFS dependency range its
-# last scan reported (connected frame-part bounding box plus an adjacent ring).
-# A core also rescans on a first scan or after a global reload.
+# A formed core depends on its +-16 read box; an unformed core also covers the
+# connected frame-part bounding box plus an adjacent ring reported by its last
+# scan. A core also rescans on a first scan or after a global reload.
 # scanCount counts the real scanStructure() calls; lastChange only follows
-# world.tileChanges when a scan actually happened. Every boundary point below
-# is a normal copper-wall place/remove in air, so the formed state must stay
-# valid while only the hit/miss scan count is observed.
+# world.tileChanges when a scan actually happened.
+#
+# Task #43 narrows the trigger from "a tile at this position changed" to "a
+# change this scan actually reads": a shell/core/port change, or a change to a
+# building with an item, liquid or power module. A plain copper wall has none of
+# those, so placing or removing one must not rescan even inside a dependency box.
+# The boundary hits below therefore use isolated frame-part shells (relevant,
+# but unable to replace the existing formed rectangle). The copper-wall tests
+# further down assert the new "irrelevant placement is free" contract.
 # ---------------------------------------------------------------------------
 
 
@@ -906,20 +911,25 @@ def test_invalidation_formed_read_box(fx):
     check("structure.invalidation.remote.remove.no-scan", state["scanCount"], before["scanCount"])
     check("structure.invalidation.remote.remove.last-change", state["lastChange"], before["lastChange"])
 
-    # Inclusive +-16 boundary: all four sides and all four corners hit exactly once.
+    # Inclusive +-16 boundary: a relevant frame-part change on all four sides
+    # and at all four corners hits exactly once. An isolated shell cannot form
+    # a replacement rectangle, so the original formed state must stay intact.
     hits = (
         (40, 22), (24, 38), (8, 22), (24, 6),
         (40, 38), (8, 6), (40, 6), (8, 38),
     )
     for x, y in hits:
         before = scan_count(fx, anchor)
-        fx.place(x, y, "copper-wall")
+        fx.place(x, y, SHELL)
         fx.tick(1)
         check(f"structure.invalidation.hit-{x}-{y}.place", scan_count(fx, anchor) - before, 1)
+        check(f"structure.invalidation.hit-{x}-{y}.formed", core_state(fx, anchor)["formed"], True)
+        check(f"structure.invalidation.hit-{x}-{y}.bounds", bounds(core_state(fx, anchor)), (20, 22, 16, 16))
         before = scan_count(fx, anchor)
         fx.remove(x, y)
         fx.tick(1)
         check(f"structure.invalidation.hit-{x}-{y}.remove", scan_count(fx, anchor) - before, 1)
+        check(f"structure.invalidation.hit-{x}-{y}.restored", core_state(fx, anchor)["formed"], True)
 
     # One tile past the boundary on every side and at the corners: no scan.
     misses = (
@@ -928,7 +938,7 @@ def test_invalidation_formed_read_box(fx):
     )
     for x, y in misses:
         before = core_probe(fx, anchor)
-        fx.place(x, y, "copper-wall")
+        fx.place(x, y, SHELL)
         fx.tick(1)
         state = core_probe(fx, anchor)
         check(f"structure.invalidation.miss-{x}-{y}.place", state["scanCount"], before["scanCount"])
@@ -940,9 +950,9 @@ def test_invalidation_formed_read_box(fx):
 
     # Several changes in one tick merge into one scan, even when a remote change is mixed in.
     before = scan_count(fx, anchor)
-    fx.place(40, 22, "copper-wall")
-    fx.place(24, 38, "copper-wall")
-    fx.place(45, 45, "copper-wall")
+    fx.place(40, 22, SHELL)
+    fx.place(24, 38, SHELL)
+    fx.place(45, 45, SHELL)
     fx.tick(1)
     check("structure.invalidation.multi-change.place", scan_count(fx, anchor) - before, 1)
     check("structure.invalidation.multi-change.still-formed", core_probe(fx, anchor)["formed"], True)
@@ -952,6 +962,7 @@ def test_invalidation_formed_read_box(fx):
     fx.remove(45, 45)
     fx.tick(1)
     check("structure.invalidation.multi-change.remove", scan_count(fx, anchor) - before, 1)
+    check("structure.invalidation.multi-change.restored", core_state(fx, anchor)["formed"], True)
 
 
 def test_invalidation_unformed_and_new_core(fx):
@@ -1063,13 +1074,15 @@ def test_invalidation_shared_read_boxes(fx):
     check("structure.invalidation.shared.restore-left-bounds", bounds(core_probe(fx, left)), (4, 4, 8, 8))
     check("structure.invalidation.shared.restore-right-bounds", bounds(core_probe(fx, right)), (10, 4, 8, 8))
 
-    # Right-only tile (25,10): inside right's box x0..30,y0..20, outside left's x0..20.
+    # Right-only relevant tile (25,10): an isolated shell inside right's box
+    # x0..30,y0..20, outside left's x0..20.
     before = counts()
-    fx.place(25, 10, "copper-wall")
+    fx.place(25, 10, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.right-only.place-left", after[0] - before[0], 0)
     check("structure.invalidation.shared.right-only.place-right", after[1] - before[1], 1)
+    check("structure.invalidation.shared.right-only.place-formed", core_state(fx, right)["formed"], True)
     before = counts()
     fx.remove(25, 10)
     fx.tick(1)
@@ -1077,13 +1090,15 @@ def test_invalidation_shared_read_boxes(fx):
     check("structure.invalidation.shared.right-only.remove-left", after[0] - before[0], 0)
     check("structure.invalidation.shared.right-only.remove-right", after[1] - before[1], 1)
 
-    # Left-only tile (10,22): inside left's box y0..23, outside right's y0..20.
+    # Left-only relevant tile (10,22): an isolated shell inside left's box
+    # y0..23, outside right's y0..20.
     before = counts()
-    fx.place(10, 22, "copper-wall")
+    fx.place(10, 22, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.left-only.place-left", after[0] - before[0], 1)
     check("structure.invalidation.shared.left-only.place-right", after[1] - before[1], 0)
+    check("structure.invalidation.shared.left-only.place-formed", core_state(fx, left)["formed"], True)
     before = counts()
     fx.remove(10, 22)
     fx.tick(1)
@@ -1093,7 +1108,7 @@ def test_invalidation_shared_read_boxes(fx):
 
     # Far outside both boxes: neither rescans.
     before = counts()
-    fx.place(35, 35, "copper-wall")
+    fx.place(35, 35, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.remote-left", after[0], before[0])
@@ -1107,14 +1122,35 @@ def test_invalidation_shared_read_boxes(fx):
     # Same tick: shared hit + right-only hit + remote change -> one scan per hit core.
     before = counts()
     fx.place(10, 8, ITEM_INPUT)
-    fx.place(25, 10, "copper-wall")
-    fx.place(35, 35, "copper-wall")
+    fx.place(25, 10, SHELL)
+    fx.place(35, 35, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.multi-left", after[0] - before[0], 1)
     check("structure.invalidation.shared.multi-right", after[1] - before[1], 1)
     check("structure.invalidation.shared.multi-left-formed", core_probe(fx, left)["formed"], True)
     check("structure.invalidation.shared.multi-right-formed", core_probe(fx, right)["formed"], True)
+
+    # Task #43: copper walls carry no geometry, power or logistics capability.
+    # Placing/removing them anywhere, including in both read boxes, scans neither.
+    before = counts()
+    walls = ((8, 8), (14, 8), (20, 10), (25, 15), (40, 40))
+    for x, y in walls:
+        fx.place(x, y, "copper-wall")
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.irrelevant-place-left", after[0], before[0])
+    check("structure.invalidation.shared.irrelevant-place-right", after[1], before[1])
+    for label, anchor in (("left", left), ("right", right)):
+        state = core_probe(fx, anchor)
+        check(f"structure.invalidation.shared.irrelevant-place-{label}-formed", state["formed"], True)
+        check(f"structure.invalidation.shared.irrelevant-place-{label}-reason", state["failReason"], NONE)
+    for x, y in walls:
+        fx.remove(x, y)
+    fx.tick(1)
+    after = counts()
+    check("structure.invalidation.shared.irrelevant-remove-left", after[0], before[0])
+    check("structure.invalidation.shared.irrelevant-remove-right", after[1], before[1])
 
 
 def test_invalidation_unformed_fallback_range(fx):
@@ -1210,11 +1246,389 @@ def test_invalidation_unformed_fallback_range(fx):
     check("structure.invalidation.fallback.recovered-reason", state["failReason"], NONE)
     check("structure.invalidation.fallback.recovered-bounds", bounds(state), (30, 28, 8, 8))
 
-    # Once formed the dependency is just +-16 again: x49 no longer triggers a scan.
+    # Once formed the dependency is just +-16 again: a relevant frame-part
+    # change at x49 no longer triggers a scan.
     before = core_probe(fx, anchor)
-    fx.place(49, 30, "copper-wall")
+    fx.place(49, 30, SHELL)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.formed-scope.no-scan", state["scanCount"] - before["scanCount"], 0)
     check("structure.invalidation.fallback.formed-scope.last-change", state["lastChange"], before["lastChange"])
     check("structure.invalidation.fallback.formed-scope.still-formed", state["formed"], True)
+
+
+# ---------------------------------------------------------------------------
+# Multi-controller invalidation and shared component evaluation (task #43)
+#
+# The two layouts are the ones measured in #41. A copper wall has no frame
+# role, no power module and no item/liquid module, so placing or removing one
+# must not refresh any controller. Real frame-part changes still refresh every
+# affected controller on the next tick; the connected component BFS/topology
+# is evaluated once, not once per controller, and the per-controller results
+# are still all correct.
+# ---------------------------------------------------------------------------
+
+COMPONENT_PROBE_FIELDS = ("scanCount", "componentScans", "componentBfsVisits")
+SHARED_X0 = 16
+SHARED_Y0 = 32
+WALL_REPS = 10
+
+
+def component_probe(fx, anchor):
+    """Reads scanCount and the runtime-only shared component work counters."""
+    return fx.building(anchor[0], anchor[1], fields=COMPONENT_PROBE_FIELDS)["fields"]
+
+
+def band_size(width, height):
+    return width * height - max(0, width - 4) * max(0, height - 4)
+
+
+def build_shared_row(fx, count):
+    """#41's legal shared-band row: N adjacent 8x8 rectangles sharing two columns."""
+    anchors = []
+    for i in range(count):
+        place_frame(fx, SHARED_X0 + 6 * i, SHARED_Y0, 8, 8)
+    for i in range(count):
+        anchor = (SHARED_X0 + 6 * i + 2, SHARED_Y0)
+        fx.place(anchor[0], anchor[1], CORE)
+        anchors.append(anchor)
+    return anchors
+
+
+def shared_trigger(count):
+    """The interior cell used by #41: inside the middle controller's rectangle."""
+    return SHARED_X0 + (2 + 6 * (count - 1) + 2) // 2, SHARED_Y0 + 2
+
+
+def oversized_width(count):
+    return max(18, 8 + 6 * count)
+
+
+def build_oversized(fx, count):
+    """#41's closed oversized frame with N controllers on its top band."""
+    width = oversized_width(count)
+    for dx in range(width):
+        for dy in range(8):
+            if dx < BAND or dy < BAND or dx >= width - BAND or dy >= 8 - BAND:
+                fx.place(SHARED_X0 + dx, SHARED_Y0 + dy, SHELL)
+    anchors = []
+    for i in range(count):
+        anchor = (SHARED_X0 + 2 + 6 * i, SHARED_Y0)
+        fx.place(anchor[0], anchor[1], CORE)
+        anchors.append(anchor)
+    return anchors, width
+
+
+def test_invalidation_shared_groups_ignore_irrelevant_wall(fx):
+    """#41 shared legal frames (N=1,2,4,6): wall churn never rescans any controller."""
+    for count in (1, 2, 4, 6):
+        fx.reset(96, 64)
+        anchors = build_shared_row(fx, count)
+        fx.tick(2)
+        for i, anchor in enumerate(anchors):
+            state = core_probe(fx, anchor)
+            check(f"structure.shared-group.{count}.{i}.formed", state["formed"], True)
+            check(f"structure.shared-group.{count}.{i}.reason", state["failReason"], NONE)
+            check(f"structure.shared-group.{count}.{i}.bounds", bounds(state),
+                  (SHARED_X0 + 6 * i, SHARED_Y0, 8, 8))
+            check(f"structure.shared-group.{count}.{i}.first-scan", state["scanCount"], 1)
+
+        tx, ty = shared_trigger(count)
+        for rep in range(WALL_REPS):
+            before = [core_probe(fx, anchor) for anchor in anchors]
+            fx.place(tx, ty, "copper-wall")
+            fx.tick(1)
+            for i, anchor in enumerate(anchors):
+                state = core_probe(fx, anchor)
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.place-scan",
+                      state["scanCount"], before[i]["scanCount"])
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.place-last-change",
+                      state["lastChange"], before[i]["lastChange"])
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.place-formed", state["formed"], True)
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.place-reason", state["failReason"], NONE)
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.place-bounds", bounds(state),
+                      (SHARED_X0 + 6 * i, SHARED_Y0, 8, 8))
+
+            before = [core_probe(fx, anchor) for anchor in anchors]
+            fx.remove(tx, ty)
+            fx.tick(1)
+            for i, anchor in enumerate(anchors):
+                state = core_probe(fx, anchor)
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.remove-scan",
+                      state["scanCount"], before[i]["scanCount"])
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.remove-formed", state["formed"], True)
+                check(f"structure.shared-group.{count}.rep{rep}.{i}.remove-reason", state["failReason"], NONE)
+
+
+def test_invalidation_oversized_components_ignore_irrelevant_wall(fx):
+    """#41 oversized frames (N=1..32): an interior wall never triggers a rescan."""
+    for count in (1, 2, 4, 8, 16, 32):
+        fx.reset(256, 64)
+        anchors, width = build_oversized(fx, count)
+        fx.tick(2)
+        expected_bounds = (SHARED_X0, SHARED_Y0, width, 8)
+        for i, anchor in enumerate(anchors):
+            state = core_probe(fx, anchor)
+            check(f"structure.oversized-wall.{count}.{i}.formed", state["formed"], False)
+            check(f"structure.oversized-wall.{count}.{i}.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+            check(f"structure.oversized-wall.{count}.{i}.bounds", bounds(state), expected_bounds)
+            check(f"structure.oversized-wall.{count}.{i}.first-scan", state["scanCount"], 1)
+
+        tx, ty = SHARED_X0 + width - 4, SHARED_Y0 + 4
+        for rep in range(WALL_REPS):
+            before = [component_probe(fx, anchor) for anchor in anchors]
+            fx.place(tx, ty, "copper-wall")
+            fx.tick(1)
+            for i, anchor in enumerate(anchors):
+                state = core_probe(fx, anchor)
+                probe = component_probe(fx, anchor)
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-scan",
+                      state["scanCount"], before[i]["scanCount"])
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-component-scan",
+                      probe["componentScans"], before[i]["componentScans"])
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-bfs-visits",
+                      probe["componentBfsVisits"], before[i]["componentBfsVisits"])
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-formed", state["formed"], False)
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-reason",
+                      state["failReason"], SIZE_OUT_OF_RANGE)
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.place-bounds",
+                      bounds(state), expected_bounds)
+
+            before = [component_probe(fx, anchor) for anchor in anchors]
+            fx.remove(tx, ty)
+            fx.tick(1)
+            for i, anchor in enumerate(anchors):
+                state = core_probe(fx, anchor)
+                probe = component_probe(fx, anchor)
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.remove-scan",
+                      state["scanCount"], before[i]["scanCount"])
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.remove-component-scan",
+                      probe["componentScans"], before[i]["componentScans"])
+                check(f"structure.oversized-wall.{count}.rep{rep}.{i}.remove-bfs-visits",
+                      probe["componentBfsVisits"], before[i]["componentBfsVisits"])
+
+
+def test_invalidation_oversized_component_shared_search(fx):
+    """A real far frame change refreshes every controller but runs one component search."""
+    for count in (1, 2, 4, 8, 16, 32):
+        fx.reset(256, 64)
+        anchors, width = build_oversized(fx, count)
+        fx.tick(2)
+        for i, anchor in enumerate(anchors):
+            state = core_probe(fx, anchor)
+            check(f"structure.component-shared.{count}.{i}.formed", state["formed"], False)
+            check(f"structure.component-shared.{count}.{i}.reason",
+                  state["failReason"], SIZE_OUT_OF_RANGE)
+            check(f"structure.component-shared.{count}.{i}.bounds", bounds(state),
+                  (SHARED_X0, SHARED_Y0, width, 8))
+
+        before = [component_probe(fx, anchor) for anchor in anchors]
+        far = (SHARED_X0 + width, SHARED_Y0)
+        fx.place(far[0], far[1], SHELL)
+        fx.tick(1)
+        after = [component_probe(fx, anchor) for anchor in anchors]
+        for i, anchor in enumerate(anchors):
+            check(f"structure.component-shared.{count}.{i}.add-scan",
+                  after[i]["scanCount"] - before[i]["scanCount"], 1)
+            state = core_probe(fx, anchor)
+            check(f"structure.component-shared.{count}.{i}.add-formed", state["formed"], False)
+            check(f"structure.component-shared.{count}.{i}.add-reason",
+                  state["failReason"], SIZE_OUT_OF_RANGE)
+            check(f"structure.component-shared.{count}.{i}.add-bounds", bounds(state),
+                  (SHARED_X0, SHARED_Y0, width + 1, 8))
+        shared_scans = sum(after[i]["componentScans"] - before[i]["componentScans"]
+                           for i in range(count))
+        check(f"structure.component-shared.{count}.add-component-evaluations", shared_scans, 1)
+        bfs_visits = sum(after[i]["componentBfsVisits"] - before[i]["componentBfsVisits"]
+                         for i in range(count))
+        check(f"structure.component-shared.{count}.add-bfs-visits", bfs_visits,
+              band_size(width, 8) + 1)
+        if count > 1:
+            check(f"structure.component-shared.{count}.add-not-per-controller",
+                  bfs_visits < count * (band_size(width, 8) + 1), True)
+
+        before = after
+        fx.remove(far[0], far[1])
+        fx.tick(1)
+        after = [component_probe(fx, anchor) for anchor in anchors]
+        for i, anchor in enumerate(anchors):
+            check(f"structure.component-shared.{count}.{i}.remove-scan",
+                  after[i]["scanCount"] - before[i]["scanCount"], 1)
+            state = core_probe(fx, anchor)
+            check(f"structure.component-shared.{count}.{i}.remove-formed", state["formed"], False)
+            check(f"structure.component-shared.{count}.{i}.remove-reason",
+                  state["failReason"], SIZE_OUT_OF_RANGE)
+            check(f"structure.component-shared.{count}.{i}.remove-bounds", bounds(state),
+                  (SHARED_X0, SHARED_Y0, width, 8))
+        shared_scans = sum(after[i]["componentScans"] - before[i]["componentScans"]
+                           for i in range(count))
+        check(f"structure.component-shared.{count}.remove-component-evaluations", shared_scans, 1)
+        bfs_visits = sum(after[i]["componentBfsVisits"] - before[i]["componentBfsVisits"]
+                         for i in range(count))
+        check(f"structure.component-shared.{count}.remove-bfs-visits", bfs_visits,
+              band_size(width, 8))
+
+
+def test_invalidation_membership_refresh(fx):
+    """Real interior power/logistics changes refresh members and routes on the next tick."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    anchor = (4, 7)
+    press = (8, 7)
+    fx.place(anchor[0], anchor[1], CORE)
+    fx.place(3, 7, GENERATOR)
+    fx.tick(2)
+    check("structure.membership.initial-formed", core_state(fx, anchor)["formed"], True)
+    initial = fx.building(anchor[0], anchor[1],
+                          fields=("powerInside", "routingInterior"))["fields"]
+    check("structure.membership.initial-power-empty", list(initial["powerInside"]), [])
+    check("structure.membership.initial-routing-empty", list(initial["routingInterior"]), [])
+
+    # A powered factory inside changes neither the frame nor the rectangle bounds,
+    # but it must join both the power member list and the routing interior on the
+    # very next tick, and its power graph must be the core's graph.
+    fx.place(press[0], press[1], PRESS)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.membership.add-formed", state["formed"], True)
+    check("structure.membership.add-bounds", bounds(state), (4, 4, 8, 8))
+    members = fx.building(anchor[0], anchor[1],
+                          fields=("powerInside", "routingInterior"))["fields"]
+    check("structure.membership.add-power-member", "tile:8,7" in members["powerInside"], True)
+    check("structure.membership.add-routing-member", "tile:8,7" in members["routingInterior"], True)
+    check("structure.membership.add-power-joined",
+          power(fx, press)["graph"], power(fx, anchor)["graph"])
+
+    fx.remove(press[0], press[1])
+    fx.tick(1)
+    members = fx.building(anchor[0], anchor[1],
+                          fields=("powerInside", "routingInterior"))["fields"]
+    check("structure.membership.remove-power-member", "tile:8,7" in members["powerInside"], False)
+    check("structure.membership.remove-routing-member",
+          "tile:8,7" in members["routingInterior"], False)
+
+    # Swapping the port type at the same frame cell changes no geometry at all,
+    # yet the route lists must follow the new capability on the next tick.
+    port = (8, 4)
+    fx.place(port[0], port[1], ITEM_INPUT)
+    fx.tick(1)
+    lists = fx.building(anchor[0], anchor[1],
+                        fields=("itemInputs", "itemOutputs", "liquidInputs", "liquidOutputs"))["fields"]
+    check("structure.membership.port-item-input", "tile:8,4" in lists["itemInputs"], True)
+
+    fx.place(port[0], port[1], ITEM_OUTPUT)
+    fx.tick(1)
+    check("structure.membership.port-swap-formed", core_state(fx, anchor)["formed"], True)
+    lists = fx.building(anchor[0], anchor[1],
+                        fields=("itemInputs", "itemOutputs", "liquidInputs", "liquidOutputs"))["fields"]
+    check("structure.membership.port-item-input-gone", "tile:8,4" in lists["itemInputs"], False)
+    check("structure.membership.port-item-output", "tile:8,4" in lists["itemOutputs"], True)
+
+    fx.place(port[0], port[1], LIQUID_INPUT)
+    fx.tick(1)
+    lists = fx.building(anchor[0], anchor[1],
+                        fields=("itemInputs", "itemOutputs", "liquidInputs", "liquidOutputs"))["fields"]
+    check("structure.membership.port-item-output-gone", "tile:8,4" in lists["itemOutputs"], False)
+    check("structure.membership.port-liquid-input", "tile:8,4" in lists["liquidInputs"], True)
+
+    fx.remove(port[0], port[1])
+    fx.tick(1)
+    lists = fx.building(anchor[0], anchor[1],
+                        fields=("itemInputs", "itemOutputs", "liquidInputs", "liquidOutputs"))["fields"]
+    check("structure.membership.port-removed", "tile:8,4" in lists["liquidInputs"], False)
+    check("structure.membership.port-removed-formed", core_state(fx, anchor)["failReason"], FRAME_GAP)
+
+
+# ---------------------------------------------------------------------------
+# Multiblock footprint invalidation (review follow-up to task #43)
+#
+# A multiblock placement changes every footprint cell, but upstream only fires
+# TileChangeEvent for the anchor after the final assignment; the other cells
+# only saw the temporary pass-1 air reset. A 2x2 shell/core placed just outside
+# an unformed component's old dependency ring, with its far footprint cell on
+# that ring, must still invalidate the controller on the next tick.
+# ---------------------------------------------------------------------------
+
+DEPENDENCY_FIELDS = ("dependencyMinX", "dependencyMinY", "dependencyMaxX", "dependencyMaxY")
+
+
+def dependency_of(fx, anchor):
+    return fx.building(anchor[0], anchor[1], fields=DEPENDENCY_FIELDS)["fields"]
+
+
+def test_invalidation_large_shell_left_footprint(fx):
+    """2x2 shell anchored at L-2, with only its L-1 footprint cell in the old left ring."""
+    fx.reset(64, 64)
+    anchor = (40, 30)
+    fx.place(anchor[0], anchor[1], CORE)
+    for x in range(16, 40):
+        fx.place(x, 30, SHELL)
+    fx.tick(2)
+
+    state = core_probe(fx, anchor)
+    check("structure.footprint.left-shell.initial-formed", state["formed"], False)
+    check("structure.footprint.left-shell.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.footprint.left-shell.initial-bounds", bounds(state), (16, 30, 26, 2))
+    dependency = dependency_of(fx, anchor)
+    check("structure.footprint.left-shell.old-dependency-min-x", dependency["dependencyMinX"], 15)
+
+    # The anchor (14,30) is outside the old dependency; its footprint cell
+    # (15,30)/(15,31) is the tile on the old left ring that connects to x16.
+    fx.place(14, 30, SHELL_LARGE)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.footprint.left-shell.formed", state["formed"], False)
+    check("structure.footprint.left-shell.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.footprint.left-shell.bounds", bounds(state), (14, 30, 28, 2))
+
+
+def test_invalidation_large_shell_bottom_footprint(fx):
+    """2x2 shell anchored at B-2, with only its B-1 footprint cell in the old y ring."""
+    fx.reset(64, 64)
+    anchor = (40, 50)
+    fx.place(anchor[0], anchor[1], CORE)
+    for y in range(20, 50):
+        fx.place(40, y, SHELL)
+    fx.tick(2)
+
+    state = core_probe(fx, anchor)
+    check("structure.footprint.bottom-shell.initial-formed", state["formed"], False)
+    check("structure.footprint.bottom-shell.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.footprint.bottom-shell.initial-bounds", bounds(state), (40, 20, 2, 32))
+    dependency = dependency_of(fx, anchor)
+    check("structure.footprint.bottom-shell.old-dependency-min-y", dependency["dependencyMinY"], 19)
+
+    # The anchor (40,18) is outside the old dependency; its footprint cell
+    # (40,19)/(41,19) is on the old bottom ring and touches the bar at y20.
+    fx.place(40, 18, SHELL_LARGE)
+    fx.tick(1)
+    state = core_probe(fx, anchor)
+    check("structure.footprint.bottom-shell.formed", state["formed"], False)
+    check("structure.footprint.bottom-shell.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.footprint.bottom-shell.bounds", bounds(state), (40, 18, 2, 34))
+
+
+def test_invalidation_large_core_left_footprint(fx):
+    """Placing a 2x2 controller at L-2 refreshes the existing controller through its L-1 footprint cell."""
+    fx.reset(64, 64)
+    anchor = (40, 30)
+    new_core = (14, 30)
+    fx.place(anchor[0], anchor[1], CORE)
+    for x in range(16, 40):
+        fx.place(x, 30, SHELL)
+    fx.tick(2)
+
+    state = core_probe(fx, anchor)
+    check("structure.footprint.left-core.initial-formed", state["formed"], False)
+    check("structure.footprint.left-core.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.footprint.left-core.initial-bounds", bounds(state), (16, 30, 26, 2))
+    dependency = dependency_of(fx, anchor)
+    check("structure.footprint.left-core.old-dependency-min-x", dependency["dependencyMinX"], 15)
+
+    fx.place(new_core[0], new_core[1], CORE)
+    fx.tick(1)
+    for label, point in (("existing", anchor), ("new", new_core)):
+        state = core_probe(fx, point)
+        check(f"structure.footprint.left-core.{label}-formed", state["formed"], False)
+        check(f"structure.footprint.left-core.{label}-reason", state["failReason"], SIZE_OUT_OF_RANGE)
+        check(f"structure.footprint.left-core.{label}-bounds", bounds(state), (14, 30, 28, 2))
