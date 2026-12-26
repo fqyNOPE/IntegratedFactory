@@ -184,13 +184,16 @@ public class FactoryCore extends Block{
         /** Throttle state of the liquid feed and collect directions; see {@link #feedFxLog}. */
         public TransferFx.Log feedLiquidFxLog = new TransferFx.Log(), collectLiquidFxLog = new TransferFx.Log();
         /**
-         * Live transfer-effect slots of this core, at most
-         * {@link TransferFx#maxActive} across items, liquids, feed and collect.
-         * They belong to this building object and are runtime only: a new
-         * object starts empty, nothing is saved or synced, and the structure
-         * rescan clears only the throttle logs above, never these live slots.
+         * Live transfer-effect slots of this core, one independent pool per
+         * direction. Feed holds at most {@link TransferFx#maxActive} effects
+         * across items and liquids, and collect holds at most that many in its
+         * own pool. Both belong to this building object and are runtime only: a
+         * new object starts empty, nothing is saved or synced, and the
+         * structure rescan clears only the throttle logs above, never these
+         * live slots in either direction.
          */
-        public final transient TransferFx.Active fxActive = new TransferFx.Active();
+        public final transient TransferFx.Active feedFxActive = new TransferFx.Active();
+        public final transient TransferFx.Active collectFxActive = new TransferFx.Active();
         /**
          * Ticks this building has updated, counted here instead of using
          * {@code Time.time}. {@code Time.time} is scaled by {@code Time.delta},
@@ -351,7 +354,8 @@ public class FactoryCore extends Block{
             rebuildRouting();
             //the throttle keys name buildings of the previous scan, so the new
             //structure starts with a clean window; the counters keep counting.
-            //All four logs are dropped together, items and liquids alike
+            //All four logs are dropped together, items and liquids alike; the
+            //two active-slot pools are deliberately left untouched
             feedFxLog.clear();
             collectFxLog.clear();
             feedLiquidFxLog.clear();
@@ -408,8 +412,9 @@ public class FactoryCore extends Block{
         @Override
         public void read(Reads read, byte revision){
             super.read(read, revision);
-            //a deserialized core is a fresh runtime object for the visual slots
-            fxActive.clear();
+            //a deserialized core is a fresh runtime object for both visual pools
+            feedFxActive.clear();
+            collectFxActive.clear();
             clearRouting();
             lastChange = -2;
             seenRevision = -1;

@@ -42,23 +42,26 @@ import static mindustry.Vars.*;
  * building timer compares against {@code Time.time}
  * ({@code Building.timer(int, float)} uses {@code arc.util.Interval}).
  *
- * <p>The at-most-{@link #maxActive} live slot records, in contrast, follow the
- * lifetime of the client Effect itself on the global unscaled {@code Time.time}
- * clock. In v160.8 {@code EffectState.update()} adds {@code Time.delta} to its
- * own {@code time} and removes the effect once {@code time >= lifetime}, while
- * {@code Time.update()} adds that same delta to {@code Time.time}. A slot
- * therefore expires at emission time plus the effect lifetime; it is never
- * multiplied by a building's {@code timeScale}, which only reaches
- * {@code delta()} / {@code edelta()}. Both {@code Fx.itemTransfer} (12 ticks,
- * also reused by the liquid feed) and {@link Fx#collectRay} (16 ticks) obey
- * this rule.
+ * <p>Feed and collect each own an independent {@link Active} pool with at most
+ * {@link #maxActive} live slot records per core and direction. Their records
+ * follow the lifetime of the client Effect itself on the global unscaled
+ * {@code Time.time} clock. In v160.8 {@code EffectState.update()} adds
+ * {@code Time.delta} to its own {@code time} and removes the effect once
+ * {@code time >= lifetime}, while {@code Time.update()} adds that same delta
+ * to {@code Time.time}. A slot therefore expires at emission time plus the
+ * effect lifetime; it is never multiplied by a building's {@code timeScale},
+ * which only reaches {@code delta()} / {@code edelta()}. Both
+ * {@code Fx.itemTransfer} (12 ticks, also reused by the liquid feed) and
+ * {@link Fx#collectRay} (16 ticks) obey this rule.
  *
  * <p>The throttle is checked before the cap: an attempt that is inside its
  * window never reaches the slot check, and one that reaches the slot check and
  * is refused must not mark the throttle or increment the emission counters.
- * Slots belong to the building object, not to the structure: a rescan still
- * clears all four throttle logs (see {@link Log}), but live slot records keep
- * counting down until their effects actually end.
+ * Items and liquids of one direction share only that direction's pool; a full
+ * feed pool neither reserves nor blocks collect slots, and the reverse is also
+ * true. Slots belong to the building object, not to the structure: a rescan
+ * still clears all four throttle logs (see {@link Log}), but live slot records
+ * in both directions keep counting down until their effects actually end.
  *
  * <p>The counters grow in headless too, because the verification fixture has no
  * renderer and would otherwise see nothing. They are incremented before the
@@ -90,11 +93,14 @@ public final class TransferFx{
      */
     public static final long ambientInterval = 100L;
     /**
-     * Most transfer effects one core may have alive at once, shared by items
-     * and liquids in both directions. An emission occupies one slot for the
-     * whole lifetime of its effect; the particles drawn inside one effect do
-     * not split the count. Ambient motes, the dome, state bars and other direct
-     * drawing are not part of this pool.
+     * Most transfer effects one core may have alive at once per direction:
+     * feed has a pool of this size, and collect has a separate pool of this
+     * size. Items and liquids share the pool of their direction, so each
+     * direction may have at most 32 and one core at most 64 in both directions
+     * together. An emission occupies one slot for the whole lifetime of its
+     * effect; the particles drawn inside one effect do not split the count.
+     * Ambient motes, the dome, state bars and other direct drawing are not part
+     * of either pool.
      */
     public static final int maxActive = 32;
     /**
@@ -137,13 +143,14 @@ public final class TransferFx{
     }
 
     /**
-     * The live transfer slots of one core, independent of the throttle
-     * {@link Log}s. The storage is fixed at {@link #maxActive} entries and
-     * belongs to the building object: a new building starts empty, nothing is
-     * saved or synced, and a structure rescan never clears it. Expired entries
-     * are released before every admission, so a free slot can be used by a
-     * later real move in the same tick; a refused attempt adds no entry and
-     * leaves no pending emission.
+     * The live transfer slots of one direction of one core, independent of the
+     * throttle {@link Log}s and of the other direction's slots. A core holds a
+     * separate instance for feed and collect. The storage is fixed at
+     * {@link #maxActive} entries and belongs to the building object: a new
+     * building starts empty, nothing is saved or synced, and a structure rescan
+     * never clears it. Expired entries are released before every admission, so
+     * a free slot can be used by a later real move in the same tick; a refused
+     * attempt adds no entry and leaves no pending emission.
      */
     public static final class Active{
         private final float[] expires = new float[maxActive];
@@ -167,7 +174,8 @@ public final class TransferFx{
         /**
          * Releases due slots, then reserves one for an effect of
          * {@code lifetime} starting at {@code now}. Returns false without
-         * changing anything when all {@link #maxActive} slots are still alive.
+         * changing anything when all {@link #maxActive} slots of this
+         * direction are still alive.
          */
         public boolean acquire(float now, float lifetime){
             release(now);
@@ -209,7 +217,7 @@ public final class TransferFx{
     private static void feed(FactoryCore.FactoryCoreBuild core, Log log, Building factory, Color color, long interval){
         if(!active() || !log.ready(factory, core.fxTick, interval)) return;
         //the throttle check comes first; a refused slot must not spend the window
-        if(!core.fxActive.acquire(Time.time, feedLifetime)) return;
+        if(!core.feedFxActive.acquire(Time.time, feedLifetime)) return;
 
         log.mark(factory, core.fxTick);
         core.feedFxEmissions++;
@@ -221,7 +229,7 @@ public final class TransferFx{
     private static void collect(FactoryCore.FactoryCoreBuild core, Log log, Building factory, Color color, long interval){
         if(!active() || !log.ready(factory, core.fxTick, interval)) return;
         //the throttle check comes first; a refused slot must not spend the window
-        if(!core.fxActive.acquire(Time.time, collectLifetime)) return;
+        if(!core.collectFxActive.acquire(Time.time, collectLifetime)) return;
 
         log.mark(factory, core.fxTick);
         core.collectFxEmissions++;

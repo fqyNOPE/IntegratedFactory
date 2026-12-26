@@ -1,4 +1,4 @@
-"""Transfer, glow and ambient effect counters of an integrated factory (issues #27, #49, #50).
+"""Transfer, glow and ambient effect counters of an integrated factory (issues #27, #49, #50, #51).
 
 The three visuals of this task are client-only, but their *emissions* are
 observable state of the core, so the throttle rule can be asserted headless:
@@ -17,12 +17,15 @@ observable state of the core, so the throttle rule can be asserted headless:
   exactly what lets this module observe them. Ambient motes are the exception:
   they need a renderer, so they stay at zero here and are asserted in the client
   probe instead;
-* #50: one core may have at most 32 transfer effects alive at once across
-  items, liquids, feeds and collects. The live count is reconstructed from the
-  per-tick emission deltas using the real Effect lifetimes (12 ticks for a feed,
-  16 for a collect) and the same unscaled clock; the tests cover saturation,
-  refusal without spending the throttle, expiry/reuse, shared classes,
-  per-core isolation, rescan independence, boost lifetime and reload ownership;
+* #50/#51: each core has one 32-slot feed pool and a separate 32-slot collect
+  pool, so up to 64 transfer effects may be alive on one core. Within one
+  direction items and liquids still share that direction's 32 slots. The live
+  counts are reconstructed separately for feed and collect from the per-tick
+  emission deltas using the real Effect lifetimes (12 ticks for a feed, 16 for
+  a collect) and the same unscaled clock; the tests cover each direction's
+  saturation, both orders of filling the pools, simultaneous 64, independent
+  expiry, refusal without spending the throttle, shared classes, per-core
+  isolation, rescan independence, boost lifetime and reload ownership;
 * nothing about the counters changes routing, so every other headless assertion
   keeps passing unchanged.
 
@@ -100,12 +103,13 @@ BOOST_B = {"origin": (16, 4), "core": (16, 7), "factory": (20, 8)}
 BOOST_INTENSITY = 2.0
 BOOST_DURATION = 200.0
 
-# #50: one core may have at most 32 live transfer effects. A feed
-# (Fx.itemTransfer, also used for liquids) lives 12 ticks and a collect
-# (Fx.collectRay) lives 16 ticks, measured on the same unscaled clock as the
-# client Effect: Time.time advances by Time.delta, which the headless tick
-# advances by exactly 1. A value emitted at tick e is alive through
-# e + life - 1 and the slot is free again at e + life.
+# #50/#51: one core may have at most 32 live transfer effects per direction:
+# one feed pool and one independent collect pool. A feed (Fx.itemTransfer, also
+# used for liquids) lives 12 ticks and a collect (Fx.collectRay) lives 16
+# ticks, measured on the same unscaled clock as the client Effect: Time.time
+# advances by Time.delta, which the headless tick advances by exactly 1. A
+# value emitted at tick e is alive through e + life - 1 and its direction's
+# slot is free again at e + life.
 CAP = 32
 FEED_LIFE = 12
 COLLECT_LIFE = 16
@@ -127,8 +131,9 @@ GRID_FACTORIES = tuple(
 GRID_TICKS = 21
 
 # 16x16 structure with eight smelters and eight electrolyzers. All four
-# transfer classes (item/liquid x feed/collect) are ready on tick 0 and share
-# the same 32 slots; no class gets a quota of its own.
+# transfer classes (item/liquid x feed/collect) are ready on tick 0. Items and
+# liquids in each direction share that direction's 32 slots; feed and collect
+# have separate pools.
 MIX_ORIGIN = (4, 4)
 MIX_SIZE = 16
 MIX_CORE_ANCHOR = (4, 7)
@@ -142,6 +147,14 @@ MIX_FACTORIES = tuple(
 MIX_SMELTERS = tuple(anchor for anchor in MIX_FACTORIES if anchor[0] < 13)
 MIX_ELECTROLYZERS = tuple(anchor for anchor in MIX_FACTORIES if anchor[0] >= 13)
 MIX_TICKS = 36
+
+# #51: all 36 slots of the 26x26 interior are factories, mixed by content:
+# the first three tile columns (18 smelters) move items, the last three (18
+# electrolyzers) move liquids. Each direction therefore receives 36 real
+# attempts in one tick, mixed 18 item + 18 liquid, and may admit only 32.
+MIXED_GRID_SMELTERS = tuple(anchor for anchor in GRID_FACTORIES if anchor[0] < 16)
+MIXED_GRID_ELECTROLYZERS = tuple(anchor for anchor in GRID_FACTORIES if anchor[0] >= 16)
+MIXED_GRID_TICKS = 9
 
 # one small second structure for the per-core isolation check; placed east of
 # the 26x26 grid (which ends at x=29) and still inside the 48x48 map
@@ -679,6 +692,33 @@ def active_series(feed_ticks, collect_ticks, ticks):
     return [active_at(feed_ticks, collect_ticks, tick) for tick in range(ticks)]
 
 
+def active_feed_at(feed_ticks, tick):
+    """Live feed effects after ``tick``: a 12-tick slot, independent of collect."""
+    return sum(1 for event in feed_ticks if tick - FEED_LIFE < event <= tick)
+
+
+def active_collect_at(collect_ticks, tick):
+    """Live collect effects after ``tick``: a 16-tick slot, independent of feed."""
+    return sum(1 for event in collect_ticks if tick - COLLECT_LIFE < event <= tick)
+
+
+def direction_active_series(feed_ticks, collect_ticks, ticks):
+    """Returns the separate live feed and collect counts after every tick."""
+    return (
+        [active_feed_at(feed_ticks, tick) for tick in range(ticks)],
+        [active_collect_at(collect_ticks, tick) for tick in range(ticks)],
+    )
+
+
+def record_step(fx, anchor, index, feed_ticks, collect_ticks, previous):
+    """Ticks once and appends this tick's real feed and collect emissions."""
+    fx.tick(1)
+    current = counters(fx, anchor)
+    feed_ticks += event_ticks(previous[0], current[0], index)
+    collect_ticks += event_ticks(previous[1], current[1], index)
+    return current
+
+
 def grid_layout(block=SURGE_SMELTER):
     """The 36-factory layout of the 26x26 saturation structure."""
     return [(anchor, block) for anchor in GRID_FACTORIES]
@@ -751,17 +791,19 @@ def test_fx_cap_reject_keeps_throttle(fx):
 
 
 def test_fx_cap_mixed_four_kinds(fx):
-    """Items, liquids, feeds and collects share one 32-slot pool per core.
+    """One direction's items and liquids share its 32 slots; directions do not.
 
     Eight smelters and eight electrolyzers move real items/liquids every tick.
     On tick 0 the eight item feeds, eight liquid feeds, eight liquid collects
-    and eight item collects are all ready: the first 32 are shown and every
-    later attempt is refused. On tick 8 the smelter item keys are ready again
-    but the tick-0 effects are still alive, so nothing may be emitted. On tick
-    12 the 16 feed effects expire and the same ready smelter item keys reuse
-    the freed slots immediately. The inventory checks prove every transfer
-    still happened on every tick, including the refused ones. On the baseline
-    the tick-8 item effects raise the live count to 48.
+    and eight item collects are all ready. Each direction's 16 attempts fit in
+    its own 32-slot pool, so on #51 both directions show 16, not one shared 32.
+    On tick 8 each direction has 16 live slots and admits its eight ready item
+    keys, reaching 24 and still staying below its own cap. Tick 12 releases the
+    tick-0 slots of both directions; the item keys shown at tick 8 are still
+    inside their 8-tick window and the liquid keys inside 30, so tick 12 emits
+    nothing. The inventory checks prove every transfer still happened on every
+    tick, including the refused ones. On the old shared pool tick 8 was fully
+    refused and the live count never exceeded 32.
     """
     fx.reset(48, 48)
     layout = (
@@ -792,15 +834,24 @@ def test_fx_cap_mixed_four_kinds(fx):
         collect_ticks += event_ticks(previous[1], current[1], index)
         previous = current
 
-    active = active_series(feed_ticks, collect_ticks, MIX_TICKS)
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, MIX_TICKS)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
     print(f"OBS fx_cap_mixed feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
-    print(f"OBS fx_cap_mixed active={active} max={max(active)}")
-    check("fx_cap_mixed.max-active", max(active), CAP)
-    check("fx_cap_mixed.reaches-cap", CAP in active, True)
+    print(f"OBS fx_cap_mixed feed_active={feed_active} collect_active={collect_active}")
+    print(f"OBS fx_cap_mixed total_active={total_active} max={max(total_active)}")
+    check("fx_cap_mixed.feed-max-active", max(feed_active), 24)
+    check("fx_cap_mixed.collect-max-active", max(collect_active), 24)
+    check("fx_cap_mixed.total-max-active", max(total_active), 48)
+    check("fx_cap_mixed.feed-within-cap", all(value <= CAP for value in feed_active), True)
+    check("fx_cap_mixed.collect-within-cap", all(value <= CAP for value in collect_active), True)
+    check("fx_cap_mixed.total-within-cap", all(value <= 2 * CAP for value in total_active), True)
     check("fx_cap_mixed.tick0-feed", feed_ticks.count(0), 16)
     check("fx_cap_mixed.tick0-collect", collect_ticks.count(0), 16)
-    check("fx_cap_mixed.rejected-at-8", feed_ticks.count(8) + collect_ticks.count(8), 0)
-    check("fx_cap_mixed.released-at-12", feed_ticks.count(12) + collect_ticks.count(12), 16)
+    check("fx_cap_mixed.tick8-feed", feed_ticks.count(8), 8)
+    check("fx_cap_mixed.tick8-collect", collect_ticks.count(8), 8)
+    check("fx_cap_mixed.tick12-feed", feed_ticks.count(12), 0)
+    check("fx_cap_mixed.tick12-collect", collect_ticks.count(12), 0)
+    check("fx_cap_mixed.totals", (len(feed_ticks), len(collect_ticks)), (56, 56))
 
     core = fx.building(MIX_CORE_ANCHOR[0], MIX_CORE_ANCHOR[1])
     feed_moved = {
@@ -815,6 +866,261 @@ def test_fx_cap_mixed_four_kinds(fx):
     check("fx_cap_mixed.liquid-feed-moved", set(water), {25.0})
     check("fx_cap_mixed.liquid-collect-moved",
           (core["liquids"].get("ozone", 0), core["liquids"].get("hydrogen", 0)), (80.0, 80.0))
+
+
+def test_fx_cap_feed_then_collect_reaches_64(fx):
+    """A full feed pool does not reserve or block any collect slot.
+
+    All 36 smelters are ready to feed one seeded copper item and to collect one
+    seeded surge-alloy stack in the same tick. After #51 the 36 feeds show as
+    32 live feed effects and the 36 collects still show as 32 live collect
+    effects: 64 on one core, never more. The inventory proves all 36 moves in
+    each direction happened, including the four refused visuals in each pool.
+    On the old shared pool the 32 feeds fill it first and every collect is
+    refused, leaving collect active at zero and the total at 32.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_pools_feed_first.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    fx.set(
+        GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1],
+        items={"copper": len(GRID_FACTORIES), OUTPUT: 0},
+    )
+    for anchor in GRID_FACTORIES:
+        fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+    fx.tick(1)
+
+    feed_ticks, collect_ticks = counters(fx, GRID_CORE_ANCHOR)
+    feed_ticks = [0] * feed_ticks
+    collect_ticks = [0] * collect_ticks
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 1)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
+    print(f"OBS fx_pools_feed_first feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_pools_feed_first feed_active={feed_active} collect_active={collect_active} "
+          f"total_active={total_active}")
+    check("fx_pools_feed_first.feed-active", feed_active, [CAP])
+    check("fx_pools_feed_first.collect-active", collect_active, [CAP])
+    check("fx_pools_feed_first.total-active", total_active, [2 * CAP])
+    check("fx_pools_feed_first.never-over-64", max(total_active) <= 2 * CAP, True)
+
+    copper = [fx.building(anchor[0], anchor[1])["items"].get("copper", 0) for anchor in GRID_FACTORIES]
+    alloy = [fx.building(anchor[0], anchor[1])["items"].get(OUTPUT, 0) for anchor in GRID_FACTORIES]
+    core = fx.building(*GRID_CORE_ANCHOR)
+    print(f"OBS fx_pools_feed_first factory-copper={copper} factory-alloy={alloy} "
+          f"core-copper={core['items'].get('copper', 0)} core-alloy={core['items'].get(OUTPUT, 0)}")
+    check("fx_pools_feed_first.all-feed-moves", copper, [1] * len(GRID_FACTORIES))
+    check("fx_pools_feed_first.core-copper", core["items"].get("copper", 0), 0)
+    check("fx_pools_feed_first.all-collect-moves", alloy, [0] * len(GRID_FACTORIES))
+    check("fx_pools_feed_first.core-alloy", core["items"].get(OUTPUT, 0), len(GRID_FACTORIES))
+
+
+def test_fx_cap_collect_then_feed_independent(fx):
+    """A full collect pool does not reserve or block any feed slot.
+
+    Tick 0 gives all 36 smelters an output to collect and no input to feed, so
+    collect alone fills its 32 slots. Tick 1 clears the collected alloy from
+    the core and gives the same 36 smelters one copper each: collect is still
+    full from tick 0, yet all 36 feed moves must be accepted into the feed
+    pool up to its own 32 while the collect occupancy stays at 32. The item
+    movement proves no attempt was stopped by the visual cap. On the old
+    shared pool tick 0 occupied all 32 slots with collect, so tick 1 admitted
+    no feed and feed active stayed at zero.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_pools_collect_first.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={OUTPUT: 0})
+    for anchor in GRID_FACTORIES:
+        fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+    fx.tick(1)
+    core = fx.building(*GRID_CORE_ANCHOR)
+    factories_alloy = [
+        fx.building(anchor[0], anchor[1])["items"].get(OUTPUT, 0) for anchor in GRID_FACTORIES
+    ]
+    check("fx_pools_collect_first.tick0-feed", counters(fx, GRID_CORE_ANCHOR)[0], 0)
+    check("fx_pools_collect_first.tick0-collect", counters(fx, GRID_CORE_ANCHOR)[1], CAP)
+    check("fx_pools_collect_first.all-collect-moves", core["items"].get(OUTPUT, 0), len(GRID_FACTORIES))
+    check("fx_pools_collect_first.factories-drained", factories_alloy, [0] * len(GRID_FACTORIES))
+
+    # Clearing the collected alloy is fixture setup for the next real collect.
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": len(GRID_FACTORIES), OUTPUT: 0})
+    fx.tick(1)
+    state = core_state(fx, GRID_CORE_ANCHOR)
+    # Tick 0 had no feed emission; tick 1's counter growth is the feed count.
+    feed_now = state["feedFxEmissions"]
+    collect_now = state["collectFxEmissions"]
+    feed_ticks = [1] * feed_now
+    collect_ticks = [0] * collect_now
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 2)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
+    print(f"OBS fx_pools_collect_first feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_pools_collect_first feed_active={feed_active} collect_active={collect_active} "
+          f"total_active={total_active}")
+    check("fx_pools_collect_first.feed-active", feed_active, [0, CAP])
+    check("fx_pools_collect_first.collect-active", collect_active, [CAP, CAP])
+    check("fx_pools_collect_first.total-active", total_active, [CAP, 2 * CAP])
+    check("fx_pools_collect_first.never-over-64", max(total_active) <= 2 * CAP, True)
+
+    copper = [fx.building(anchor[0], anchor[1])["items"].get("copper", 0) for anchor in GRID_FACTORIES]
+    core = fx.building(*GRID_CORE_ANCHOR)
+    print(f"OBS fx_pools_collect_first factory-copper={copper} remain={sorted(set(copper[1:]))} "
+          f"core-copper={core['items'].get('copper', 0)}")
+    check("fx_pools_collect_first.all-feed-moves", copper, [1] * len(GRID_FACTORIES))
+    check("fx_pools_collect_first.core-copper", core["items"].get("copper", 0), 0)
+
+
+def test_fx_cap_pools_expire_independently(fx):
+    """Expiry releases only the direction that owns the expired slot.
+
+    Tick 0 saturates both pools: 32 feed records expire at tick 12 and 32
+    collect records at tick 16. With no more moves, one real feed at tick 12
+    must find a free feed slot while all 32 collect records remain live. One
+    real collect at tick 16 must find a free collect slot while the tick-12
+    feed record remains live. A single shared expiry table, or a cap that made
+    both directions wait for the later deadline, fails these observations.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_pools_expire.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, GRID_CORE_ANCHOR)
+    fx.set(
+        GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1],
+        items={"copper": len(GRID_FACTORIES), OUTPUT: 0},
+    )
+    for anchor in GRID_FACTORIES:
+        fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+    previous = record_step(fx, GRID_CORE_ANCHOR, 0, feed_ticks, collect_ticks, previous)
+    check("fx_pools_expire.tick0-feed", feed_ticks.count(0), CAP)
+    check("fx_pools_expire.tick0-collect", collect_ticks.count(0), CAP)
+
+    # Let the tick-0 records age without any new move.
+    for index in range(1, 12):
+        previous = record_step(fx, GRID_CORE_ANCHOR, index, feed_ticks, collect_ticks, previous)
+
+    # Feed expires at 12; collect from tick 0 is alive through tick 15.
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": 1, OUTPUT: 0})
+    previous = record_step(fx, GRID_CORE_ANCHOR, 12, feed_ticks, collect_ticks, previous)
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 13)
+    print(f"OBS fx_pools_expire at12 feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_pools_expire at12 feed_active={feed_active} collect_active={collect_active}")
+    check("fx_pools_expire.at12-feed-active", feed_active[12], 1)
+    check("fx_pools_expire.at12-collect-active", collect_active[12], CAP)
+
+    for index in range(13, 16):
+        previous = record_step(fx, GRID_CORE_ANCHOR, index, feed_ticks, collect_ticks, previous)
+
+    # Collect expires at 16; the lone feed emitted at 12 is alive through 23.
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={OUTPUT: 0})
+    fx.set(GRID_FACTORIES[0][0], GRID_FACTORIES[0][1], items={OUTPUT: 1})
+    previous = record_step(fx, GRID_CORE_ANCHOR, 16, feed_ticks, collect_ticks, previous)
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 17)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
+    print(f"OBS fx_pools_expire at16 feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_pools_expire at16 feed_active={feed_active} collect_active={collect_active}")
+    print(f"OBS fx_pools_expire total_active={total_active}")
+    check("fx_pools_expire.at16-feed-active", feed_active[16], 1)
+    check("fx_pools_expire.at16-collect-active", collect_active[16], 1)
+    check("fx_pools_expire.tick12-feed", feed_ticks.count(12), 1)
+    check("fx_pools_expire.tick16-collect", collect_ticks.count(16), 1)
+    check("fx_pools_expire.feed-max", max(feed_active), CAP)
+    check("fx_pools_expire.collect-max", max(collect_active), CAP)
+    check("fx_pools_expire.total-max", max(total_active), 2 * CAP)
+
+
+def test_fx_cap_mixed_direction_pools(fx):
+    """Within each direction, item and liquid attempts share the same 32 slots.
+
+    The 26x26 core has 18 smelters (items) and 18 electrolyzers (liquids), all
+    ready on tick 0. Feed has 18 item + 18 liquid attempts and collect has 18
+    liquid + 18 item attempts. Each direction admits exactly 32 in total, not
+    32 per content kind: the item/liquid mix cannot sum to 36 in one direction.
+    At tick 8 the 32 records in each direction are still alive, so another 18
+    ready item feed and 18 ready item collect attempts in each direction are
+    refused while all deliveries and collections still happen. The old shared
+    pool admitted 32 feed attempts and zero collect attempts.
+    """
+    fx.reset(48, 48)
+    layout = (
+        [(anchor, SURGE_SMELTER) for anchor in MIXED_GRID_SMELTERS]
+        + [(anchor, ELECTROLYZER) for anchor in MIXED_GRID_ELECTROLYZERS]
+    )
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, layout)
+    check("fx_cap_mixed_direction.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, GRID_CORE_ANCHOR)
+    fx.set(
+        GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1],
+        items={"copper": len(MIXED_GRID_SMELTERS), OUTPUT: 0},
+        liquids={WATER: 200, "ozone": 0, "hydrogen": 0},
+    )
+    for anchor in MIXED_GRID_SMELTERS:
+        fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+    for anchor in MIXED_GRID_ELECTROLYZERS:
+        fx.set(anchor[0], anchor[1], liquids={WATER: 0, "ozone": 10, "hydrogen": 10})
+    previous = record_step(fx, GRID_CORE_ANCHOR, 0, feed_ticks, collect_ticks, previous)
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 1)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
+    print(f"OBS fx_cap_mixed_direction tick0 feed={feed_ticks.count(0)} collect={collect_ticks.count(0)}")
+    print(f"OBS fx_cap_mixed_direction tick0 feed_active={feed_active} collect_active={collect_active} "
+          f"total_active={total_active}")
+    check("fx_cap_mixed_direction.tick0-feed", feed_ticks.count(0), CAP)
+    check("fx_cap_mixed_direction.tick0-collect", collect_ticks.count(0), CAP)
+    check("fx_cap_mixed_direction.tick0-total", total_active, [2 * CAP])
+
+    core = fx.building(*GRID_CORE_ANCHOR)
+    copper = [fx.building(anchor[0], anchor[1])["items"].get("copper", 0) for anchor in MIXED_GRID_SMELTERS]
+    water = [fx.building(anchor[0], anchor[1])["liquids"].get(WATER, 0) for anchor in MIXED_GRID_ELECTROLYZERS]
+    print(f"OBS fx_cap_mixed_direction tick0 smelter-copper={copper} electrolyzer-water={water}")
+    print(f"OBS fx_cap_mixed_direction tick0 core-alloy={core['items'].get(OUTPUT, 0)} "
+          f"core-liquids={core['liquids']}")
+    check("fx_cap_mixed_direction.all-feed-item-moves", copper, [1] * len(MIXED_GRID_SMELTERS))
+    check("fx_cap_mixed_direction.all-feed-liquid-moves", all(value > 0 for value in water), True)
+    check_true("fx_cap_mixed_direction.core-water-drained", core["liquids"].get(WATER, 0) < 0.001)
+    check("fx_cap_mixed_direction.all-collect-item-moves", core["items"].get(OUTPUT, 0),
+          len(MIXED_GRID_SMELTERS))
+    check("fx_cap_mixed_direction.all-collect-liquid-moves",
+          (core["liquids"].get("ozone", 0), core["liquids"].get("hydrogen", 0)), (180.0, 180.0))
+
+    # Tick 8: only the 18 item feed and 18 item collect keys are offered again;
+    # both directions still hold all 32 tick-0 records, so none may show.
+    for index in range(1, MIXED_GRID_TICKS):
+        fx.set(
+            GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1],
+            items={"copper": len(MIXED_GRID_SMELTERS), OUTPUT: 0} if index == 8 else {},
+        )
+        if index == 8:
+            for anchor in MIXED_GRID_SMELTERS:
+                fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+        previous = record_step(fx, GRID_CORE_ANCHOR, index, feed_ticks, collect_ticks, previous)
+
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, MIXED_GRID_TICKS)
+    total_active = [feed + collect for feed, collect in zip(feed_active, collect_active)]
+    print(f"OBS fx_cap_mixed_direction feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_cap_mixed_direction feed_active={feed_active} collect_active={collect_active}")
+    print(f"OBS fx_cap_mixed_direction total_active={total_active}")
+    check("fx_cap_mixed_direction.refused-at-8-feed", feed_ticks.count(8), 0)
+    check("fx_cap_mixed_direction.refused-at-8-collect", collect_ticks.count(8), 0)
+    check("fx_cap_mixed_direction.feed-max-active", max(feed_active), CAP)
+    check("fx_cap_mixed_direction.collect-max-active", max(collect_active), CAP)
+    check("fx_cap_mixed_direction.total-max-active", max(total_active), 2 * CAP)
+    copper_after = [fx.building(anchor[0], anchor[1])["items"].get("copper", 0) for anchor in MIXED_GRID_SMELTERS]
+    core_after = fx.building(*GRID_CORE_ANCHOR)
+    print(f"OBS fx_cap_mixed_direction tick8 smelter-copper={copper_after} "
+          f"core-alloy={core_after['items'].get(OUTPUT, 0)}")
+    check("fx_cap_mixed_direction.refused-feed-still-moved", copper_after, [2] * len(MIXED_GRID_SMELTERS))
+    check("fx_cap_mixed_direction.refused-collect-still-moved",
+          core_after["items"].get(OUTPUT, 0), len(MIXED_GRID_SMELTERS))
 
 
 def test_fx_rescan_log_clear_preserved(fx):
@@ -966,7 +1272,7 @@ def test_fx_cap_two_cores_independent(fx):
 
 
 def test_fx_cap_boost_lifetime(fx):
-    """A real boost must not shorten the 32 slots' 12/16-tick lifetime.
+    """A real boost must not shorten the feed pool's 12-tick lifetime.
 
     The core and all 36 smelters receive ``Building.applyBoost(2.0, 200)``.
     The same tick-0/8/12/16/20 schedule as the unboosted throttle test is run:
@@ -1009,6 +1315,68 @@ def test_fx_cap_boost_lifetime(fx):
     check_true("fx_cap_boost.factory-still-boosted", factory_scale > 1)
     check("fx_cap_boost.moved-first",
           fx.building(*GRID_FACTORIES[0])["items"].get("copper", 0), 5)
+
+
+def test_fx_cap_boost_collect_lifetime(fx):
+    """A real boost must not shorten the collect pool's 16-tick lifetime.
+
+    The core and all 36 smelters receive ``Building.applyBoost(2.0, 200)``.
+    Tick 0 offers one real collect from every factory and fills the collect
+    pool with 32 records. Ticks 8 and 12 offer the same 36 ready keys again,
+    but the tick-0 collectRay effects are still alive on the unscaled clock:
+    both ticks must refuse every new visual while their items still reach the
+    core. Tick 16 is the first legal tick after the 16-tick lifetime expires;
+    it admits 32 of the 36 ready attempts at once. A collect timer shortened
+    by timeScale would release at tick 8, and one that reused the feed's
+    12-tick lifetime would wrongly admit at tick 12.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_cap_boost_collect.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    applied_core = fx.boost(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], BOOST_INTENSITY, BOOST_DURATION)
+    check("fx_cap_boost_collect.core-applied", applied_core["timeScale"] > 1, True)
+    applied_factories = [
+        fx.boost(anchor[0], anchor[1], BOOST_INTENSITY, BOOST_DURATION)["timeScale"]
+        for anchor in GRID_FACTORIES
+    ]
+    check("fx_cap_boost_collect.factories-applied", all(value > 1 for value in applied_factories), True)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, GRID_CORE_ANCHOR)
+    for index in range(17):
+        if index in (0, 8, 12, 16):
+            fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={OUTPUT: 0})
+            for anchor in GRID_FACTORIES:
+                fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+        previous = record_step(fx, GRID_CORE_ANCHOR, index, feed_ticks, collect_ticks, previous)
+        if index in (8, 12):
+            moved = fx.building(*GRID_CORE_ANCHOR)["items"].get(OUTPUT, 0)
+            check(f"fx_cap_boost_collect.moved-at-{index}", moved, len(GRID_FACTORIES))
+
+    feed_active, collect_active = direction_active_series(feed_ticks, collect_ticks, 17)
+    print(f"OBS fx_cap_boost_collect feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_cap_boost_collect feed_active={feed_active} collect_active={collect_active}")
+    check("fx_cap_boost_collect.tick0", collect_ticks.count(0), CAP)
+    check("fx_cap_boost_collect.feed-none", feed_ticks, [])
+    check("fx_cap_boost_collect.refused-at-8", collect_ticks.count(8), 0)
+    check("fx_cap_boost_collect.refused-at-12", collect_ticks.count(12), 0)
+    check("fx_cap_boost_collect.live-at-12", collect_active[12], CAP)
+    check("fx_cap_boost_collect.released-at-16", collect_ticks.count(16), CAP)
+    check("fx_cap_boost_collect.max-active", max(collect_active), CAP)
+    core_scale = scale(fx, GRID_CORE_ANCHOR)
+    factory_scale = scale(fx, GRID_FACTORIES[0])
+    print(f"OBS fx_cap_boost_collect core-scale={core_scale} factory-scale={factory_scale}")
+    check_true("fx_cap_boost_collect.core-still-boosted", core_scale > 1)
+    check_true("fx_cap_boost_collect.factory-still-boosted", factory_scale > 1)
+    core = fx.building(*GRID_CORE_ANCHOR)
+    factories_alloy = [
+        fx.building(anchor[0], anchor[1])["items"].get(OUTPUT, 0) for anchor in GRID_FACTORIES
+    ]
+    check("fx_cap_boost_collect.final-moved", core["items"].get(OUTPUT, 0), len(GRID_FACTORIES))
+    check("fx_cap_boost_collect.final-factories-drained", factories_alloy, [0] * len(GRID_FACTORIES))
 
 
 def test_fx_boost_liquid_window(fx):
@@ -1057,14 +1425,14 @@ def test_fx_boost_liquid_window(fx):
 
 
 def test_fx_cap_reload_new_object(fx):
-    """A reloaded core is a new object: its active slots start empty.
+    """A reloaded core is a new object: both active pools start empty.
 
-    The grid core is saturated with 32 feed effects and saved at once, so the
-    old effects would still be alive on the unscaled clock. After the real
-    save/load round trip the new core object has no active records and cleared
-    logs: one real feed move on the first loaded tick is shown immediately.
-    This passes on the baseline too and pins the runtime-only ownership of the
-    slot records.
+    Tick 0 saturates both the feed and collect pools of the grid core, then
+    saves at once, so the old records would still be alive on the unscaled
+    clock. After the real save/load round trip the new core object has neither
+    active feed nor active collect records and cleared logs: one real move in
+    each direction on the first loaded tick is shown immediately. Both
+    counters restart with the fresh object, so each reads exactly one.
     """
     fx.reset(48, 48)
     place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
@@ -1072,20 +1440,25 @@ def test_fx_cap_reload_new_object(fx):
     reset_counters(fx, GRID_CORE_ANCHOR)
 
     fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": len(GRID_FACTORIES)})
+    for anchor in GRID_FACTORIES:
+        fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
     fx.tick(1)
-    check("fx_cap_reload.before-saturated", counters(fx, GRID_CORE_ANCHOR)[0], CAP)
+    check("fx_cap_reload.before-saturated-feed", counters(fx, GRID_CORE_ANCHOR)[0], CAP)
+    check("fx_cap_reload.before-saturated-collect", counters(fx, GRID_CORE_ANCHOR)[1], CAP)
     saved = fx.save()
     check_true("fx_cap_reload.save-written", saved["size"] > 0)
 
     loaded = fx.load()
     check("fx_cap_reload.load-state", loaded["state"], "playing")
-    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": 1})
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": 1, OUTPUT: 0})
+    fx.set(GRID_FACTORIES[0][0], GRID_FACTORIES[0][1], items={OUTPUT: 1})
     fx.tick(1)
     state = core_state(fx, GRID_CORE_ANCHOR)
     print(f"OBS fx_cap_reload after-load formed={state['formed']} feed={state['feedFxEmissions']} "
           f"collect={state['collectFxEmissions']}")
     check("fx_cap_reload.new-core-formed", state["formed"], True)
-    check("fx_cap_reload.empty-active-slots", state["feedFxEmissions"], 1)
+    check("fx_cap_reload.empty-active-slots-feed", state["feedFxEmissions"], 1)
+    check("fx_cap_reload.empty-active-slots-collect", state["collectFxEmissions"], 1)
 
 
 # the seven block sprites and both bundles of AC-1, plus the classes this task adds
