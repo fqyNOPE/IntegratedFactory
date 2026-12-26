@@ -184,6 +184,14 @@ public class FactoryCore extends Block{
         /** Throttle state of the liquid feed and collect directions; see {@link #feedFxLog}. */
         public TransferFx.Log feedLiquidFxLog = new TransferFx.Log(), collectLiquidFxLog = new TransferFx.Log();
         /**
+         * Live transfer-effect slots of this core, at most
+         * {@link TransferFx#maxActive} across items, liquids, feed and collect.
+         * They belong to this building object and are runtime only: a new
+         * object starts empty, nothing is saved or synced, and the structure
+         * rescan clears only the throttle logs above, never these live slots.
+         */
+        public final transient TransferFx.Active fxActive = new TransferFx.Active();
+        /**
          * Ticks this building has updated, counted here instead of using
          * {@code Time.time}. {@code Time.time} is scaled by {@code Time.delta},
          * so its unit depends on the delta provider (Arc's default multiplies
@@ -400,6 +408,8 @@ public class FactoryCore extends Block{
         @Override
         public void read(Reads read, byte revision){
             super.read(read, revision);
+            //a deserialized core is a fresh runtime object for the visual slots
+            fxActive.clear();
             clearRouting();
             lastChange = -2;
             seenRevision = -1;

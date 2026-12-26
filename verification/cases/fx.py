@@ -1,4 +1,4 @@
-"""Transfer, glow and ambient effect counters of an integrated factory (issues #27, #49).
+"""Transfer, glow and ambient effect counters of an integrated factory (issues #27, #49, #50).
 
 The three visuals of this task are client-only, but their *emissions* are
 observable state of the core, so the throttle rule can be asserted headless:
@@ -17,6 +17,12 @@ observable state of the core, so the throttle rule can be asserted headless:
   exactly what lets this module observe them. Ambient motes are the exception:
   they need a renderer, so they stay at zero here and are asserted in the client
   probe instead;
+* #50: one core may have at most 32 transfer effects alive at once across
+  items, liquids, feeds and collects. The live count is reconstructed from the
+  per-tick emission deltas using the real Effect lifetimes (12 ticks for a feed,
+  16 for a collect) and the same unscaled clock; the tests cover saturation,
+  refusal without spending the throttle, expiry/reuse, shared classes,
+  per-core isolation, rescan independence, boost lifetime and reload ownership;
 * nothing about the counters changes routing, so every other headless assertion
   keeps passing unchanged.
 
@@ -93,6 +99,55 @@ BOOST_A = {"origin": (4, 4), "core": (4, 7), "factory": (8, 8)}
 BOOST_B = {"origin": (16, 4), "core": (16, 7), "factory": (20, 8)}
 BOOST_INTENSITY = 2.0
 BOOST_DURATION = 200.0
+
+# #50: one core may have at most 32 live transfer effects. A feed
+# (Fx.itemTransfer, also used for liquids) lives 12 ticks and a collect
+# (Fx.collectRay) lives 16 ticks, measured on the same unscaled clock as the
+# client Effect: Time.time advances by Time.delta, which the headless tick
+# advances by exactly 1. A value emitted at tick e is alive through
+# e + life - 1 and the slot is free again at e + life.
+CAP = 32
+FEED_LIFE = 12
+COLLECT_LIFE = 16
+
+# 26x26 structure: the 6x6 interior holds 36 non-overlapping 3x3 smelters,
+# more than the 32 shared slots. That is the smallest regular grid here that
+# can attempt to create 36 feed effects in the same tick.
+GRID_ORIGIN = (4, 4)
+GRID_SIZE = 26
+GRID_CORE_ANCHOR = (4, 7)
+GRID_FACTORIES = tuple(
+    (7 + 3 * column, 7 + 3 * row)
+    for column in range(6)
+    for row in range(6)
+)
+# ticks 0..20: saturate at 0, try again at 8 while the 12-tick feed effects
+# live, wait for their expiry at 12, then check the normal 8-tick window at
+# 16 and 20
+GRID_TICKS = 21
+
+# 16x16 structure with eight smelters and eight electrolyzers. All four
+# transfer classes (item/liquid x feed/collect) are ready on tick 0 and share
+# the same 32 slots; no class gets a quota of its own.
+MIX_ORIGIN = (4, 4)
+MIX_SIZE = 16
+MIX_CORE_ANCHOR = (4, 7)
+MIX_FACTORIES = tuple(
+    (7 + 3 * column, 7 + 3 * row)
+    for column in range(4)
+    for row in range(4)
+)
+# routingInterior is in tile order (column first); the first two columns are
+# the smelters and the last two the electrolyzers
+MIX_SMELTERS = tuple(anchor for anchor in MIX_FACTORIES if anchor[0] < 13)
+MIX_ELECTROLYZERS = tuple(anchor for anchor in MIX_FACTORIES if anchor[0] >= 13)
+MIX_TICKS = 36
+
+# one small second structure for the per-core isolation check; placed east of
+# the 26x26 grid (which ends at x=29) and still inside the 48x48 map
+ISOLATION_ORIGIN = (32, 4)
+ISOLATION_CORE_ANCHOR = (32, 7)
+ISOLATION_FACTORY_ANCHOR = (36, 8)
 
 
 def place_frame(fx, origin, size):
@@ -579,6 +634,458 @@ def test_fx_liquid(fx):
     check_true("fx_liquid.factory-water", electrolyzer["liquids"].get(WATER, 0) > 0)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check_true("fx_liquid.core-products", sum(core["liquids"].values()) > 0)
+
+
+# ---------------------------------------------------------------------------
+# #50: at most 32 live transfer effects per core, shared by items, liquids,
+# feeds and collects. The active count is reconstructed from the per-tick
+# emission deltas and the two real Effect lifetimes, so the assertions use
+# only fields that already exist on the baseline e1acff4 core.
+# ---------------------------------------------------------------------------
+
+
+def place_factories(fx, origin, size, core_anchor, layout):
+    """Places a two-tile frame, one core and the ``(anchor, block)`` factories."""
+    place_frame(fx, origin, size)
+    fx.place(core_anchor[0], core_anchor[1], CORE)
+    for anchor, block in layout:
+        fx.place(anchor[0], anchor[1], block)
+    fx.tick(1)
+
+
+def core_state(fx, anchor):
+    """Returns formed plus the three visual counters of the core at ``anchor``."""
+    return fx.building(
+        anchor[0], anchor[1],
+        fields=("formed", "feedFxEmissions", "collectFxEmissions", "ambientFxEmissions"),
+    )["fields"]
+
+
+def active_at(feed_ticks, collect_ticks, tick):
+    """Live transfer effects after ``tick``: 12-tick feeds and 16-tick collects.
+
+    An event at tick ``e`` is still alive when ``e <= tick < e + lifetime``; it
+    is released before admission at ``e + lifetime``. This is the same
+    lifetime arithmetic the client Effect implements with ``Time.delta``.
+    """
+    return (
+        sum(1 for event in feed_ticks if tick - FEED_LIFE < event <= tick)
+        + sum(1 for event in collect_ticks if tick - COLLECT_LIFE < event <= tick)
+    )
+
+
+def active_series(feed_ticks, collect_ticks, ticks):
+    """The live transfer-effect count after every tick of the run."""
+    return [active_at(feed_ticks, collect_ticks, tick) for tick in range(ticks)]
+
+
+def grid_layout(block=SURGE_SMELTER):
+    """The 36-factory layout of the 26x26 saturation structure."""
+    return [(anchor, block) for anchor in GRID_FACTORIES]
+
+
+def run_cap_feed_schedule(fx, anchor=GRID_CORE_ANCHOR):
+    """Saturates one core with 36 feed attempts, then probes the refused key.
+
+    Tick 0 hands the core 36 copper so all 36 smelters really take one item and
+    try to feed. Tick 8 hands it one copper: only the first smelter takes it
+    and its item window (last shown at tick 0) is ready again. The 12-tick
+    feed effects are still alive, so a correct cap refuses that attempt without
+    touching its throttle. Tick 12 hands it one copper again: the tick-0
+    effects expire before admission, so the same still-ready key must show at
+    once. Ticks 16 and 20 prove the ordinary 8-tick window then resumes (16 is
+    too early, 20 is the next legal tick).
+    """
+    seeds = {0: len(GRID_FACTORIES), 8: 1, 12: 1, 16: 1, 20: 1}
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, anchor)
+    for index in range(GRID_TICKS):
+        fx.set(anchor[0], anchor[1], items={"copper": seeds.get(index, 0)})
+        fx.tick(1)
+        current = counters(fx, anchor)
+        feed_ticks += event_ticks(previous[0], current[0], index)
+        collect_ticks += event_ticks(previous[1], current[1], index)
+        previous = current
+    return feed_ticks, collect_ticks
+
+
+def test_fx_cap_reject_keeps_throttle(fx):
+    """The 33rd..36th feed attempts are refused and do not spend their window.
+
+    On the unfixed baseline the core emits all 36 feed effects at tick 0
+    (36 live > 32); tick 8 then shows the first smelter's next effect and the
+    tick-12 probe stays silent because that rejected attempt refreshed the
+    throttle. With the cap, tick 8 is silent, tick 12 shows the key at once
+    (rejection at 8 did not mark its log), and the 8-tick window is intact at
+    16/20. All 40 copper items still reach the smelters: five are on the first
+    one, one on every other one, and none is left in the core.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_cap_throttle.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    feed_ticks, collect_ticks = run_cap_feed_schedule(fx)
+    active = active_series(feed_ticks, collect_ticks, GRID_TICKS)
+    print(f"OBS fx_cap_throttle feed_ticks={feed_ticks} collect_ticks={collect_ticks} active={active}")
+    check("fx_cap_throttle.max-active", max(active), CAP)
+    check("fx_cap_throttle.reaches-cap", CAP in active, True)
+    check("fx_cap_throttle.tick0", feed_ticks.count(0), CAP)
+    check("fx_cap_throttle.full-other-direction", collect_ticks, [])
+    check("fx_cap_throttle.rejected-at-8", feed_ticks.count(8), 0)
+    check("fx_cap_throttle.released-at-12", feed_ticks.count(12), 1)
+    check("fx_cap_throttle.throttled-at-16", feed_ticks.count(16), 0)
+    check("fx_cap_throttle.window-restored-at-20", feed_ticks.count(20), 1)
+    check("fx_cap_throttle.total", (len(feed_ticks), len(collect_ticks)), (34, 0))
+
+    amounts = [
+        fx.building(anchor[0], anchor[1])["items"].get("copper", 0)
+        for anchor in GRID_FACTORIES
+    ]
+    print(f"OBS fx_cap_throttle copper first={amounts[0]} rest={sorted(set(amounts[1:]))} total={sum(amounts)}")
+    check("fx_cap_throttle.moved-total", sum(amounts), 40)
+    check("fx_cap_throttle.moved-first", amounts[0], 5)
+    check("fx_cap_throttle.moved-rest", set(amounts[1:]), {1})
+    check("fx_cap_throttle.core-empty", fx.building(*GRID_CORE_ANCHOR)["itemsTotal"], 0)
+
+
+def test_fx_cap_mixed_four_kinds(fx):
+    """Items, liquids, feeds and collects share one 32-slot pool per core.
+
+    Eight smelters and eight electrolyzers move real items/liquids every tick.
+    On tick 0 the eight item feeds, eight liquid feeds, eight liquid collects
+    and eight item collects are all ready: the first 32 are shown and every
+    later attempt is refused. On tick 8 the smelter item keys are ready again
+    but the tick-0 effects are still alive, so nothing may be emitted. On tick
+    12 the 16 feed effects expire and the same ready smelter item keys reuse
+    the freed slots immediately. The inventory checks prove every transfer
+    still happened on every tick, including the refused ones. On the baseline
+    the tick-8 item effects raise the live count to 48.
+    """
+    fx.reset(48, 48)
+    layout = (
+        [(anchor, SURGE_SMELTER) for anchor in MIX_SMELTERS]
+        + [(anchor, ELECTROLYZER) for anchor in MIX_ELECTROLYZERS]
+    )
+    place_factories(fx, MIX_ORIGIN, MIX_SIZE, MIX_CORE_ANCHOR, layout)
+    check("fx_cap_mixed.formed", core_state(fx, MIX_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, MIX_CORE_ANCHOR)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, MIX_CORE_ANCHOR)
+    for index in range(MIX_TICKS):
+        item = INGREDIENTS[index % len(INGREDIENTS)]
+        fx.set(
+            MIX_CORE_ANCHOR[0], MIX_CORE_ANCHOR[1],
+            items={item: len(MIX_SMELTERS), OUTPUT: 0},
+            liquids={WATER: 200, "ozone": 0, "hydrogen": 0},
+        )
+        for anchor in MIX_SMELTERS:
+            fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+        for anchor in MIX_ELECTROLYZERS:
+            fx.set(anchor[0], anchor[1], liquids={WATER: 0, "ozone": 10, "hydrogen": 10})
+        fx.tick(1)
+        current = counters(fx, MIX_CORE_ANCHOR)
+        feed_ticks += event_ticks(previous[0], current[0], index)
+        collect_ticks += event_ticks(previous[1], current[1], index)
+        previous = current
+
+    active = active_series(feed_ticks, collect_ticks, MIX_TICKS)
+    print(f"OBS fx_cap_mixed feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    print(f"OBS fx_cap_mixed active={active} max={max(active)}")
+    check("fx_cap_mixed.max-active", max(active), CAP)
+    check("fx_cap_mixed.reaches-cap", CAP in active, True)
+    check("fx_cap_mixed.tick0-feed", feed_ticks.count(0), 16)
+    check("fx_cap_mixed.tick0-collect", collect_ticks.count(0), 16)
+    check("fx_cap_mixed.rejected-at-8", feed_ticks.count(8) + collect_ticks.count(8), 0)
+    check("fx_cap_mixed.released-at-12", feed_ticks.count(12) + collect_ticks.count(12), 16)
+
+    core = fx.building(MIX_CORE_ANCHOR[0], MIX_CORE_ANCHOR[1])
+    feed_moved = {
+        item: sum(fx.building(anchor[0], anchor[1])["items"].get(item, 0) for anchor in MIX_SMELTERS)
+        for item in INGREDIENTS
+    }
+    water = [fx.building(anchor[0], anchor[1])["liquids"].get(WATER, 0) for anchor in MIX_ELECTROLYZERS]
+    print(f"OBS fx_cap_mixed smelter-items={feed_moved} electrolyzer-water={water} "
+          f"core-alloy={core['items'].get(OUTPUT, 0)} core-liquids={core['liquids']}")
+    check("fx_cap_mixed.feed-moved", feed_moved, {item: 72 for item in INGREDIENTS})
+    check("fx_cap_mixed.collect-moved", core["items"].get(OUTPUT, 0), 8)
+    check("fx_cap_mixed.liquid-feed-moved", set(water), {25.0})
+    check("fx_cap_mixed.liquid-collect-moved",
+          (core["liquids"].get("ozone", 0), core["liquids"].get("hydrogen", 0)), (80.0, 80.0))
+
+
+def test_fx_rescan_log_clear_preserved(fx):
+    """A rescan still drops the throttle log, so its first move shows at once.
+
+    One smelter collects at tick 0. The shell is removed and restored, which
+    clears the log at tick 2; the next real collect at tick 3 is only three
+    ticks after the last shown effect, so it can only appear immediately if the
+    old log-clearing rule is still in place. This has no cap pressure and
+    passes both before and after #50.
+    """
+    fx.reset(48, 48)
+    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR)
+    check("fx_rescan_log.formed", core_fields(fx)["formed"], True)
+    reset_counters(fx)
+
+    collect_ticks = []
+    previous = counters(fx, CORE_ANCHOR)
+    for index in range(4):
+        if index == 1:
+            fx.remove(ORIGIN[0], ORIGIN[1])
+        if index == 2:
+            fx.place(ORIGIN[0], ORIGIN[1], SHELL)
+        if index in (0, 3):
+            fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], items={OUTPUT: 1})
+        fx.tick(1)
+        current = counters(fx, CORE_ANCHOR)
+        collect_ticks += event_ticks(previous[1], current[1], index)
+        previous = current
+        if index == 1:
+            check("fx_rescan_log.broken", core_fields(fx)["formed"], False)
+        if index == 2:
+            check("fx_rescan_log.restored", core_fields(fx)["formed"], True)
+
+    print(f"OBS fx_rescan_log collect_ticks={collect_ticks}")
+    check("fx_rescan_log.events", collect_ticks, [0, 3])
+    check("fx_rescan_log.core-alloy", fx.building(*CORE_ANCHOR)["items"].get(OUTPUT, 0), 2)
+
+
+def test_fx_cap_rescan_keeps_active(fx):
+    """A rescan clears throttles but never the live 32-slot records.
+
+    Tick 0 saturates the core with 36 collect attempts (32 shown, collectRay
+    lifetime 16). The frame is broken and restored, which clears all four
+    throttle logs. Ticks 3..15 hand every smelter an output again: every key is
+    ready because its log was cleared, yet all attempts must still be refused
+    while the tick-0 collects live. Their items still move into the core. At
+    tick 16 the old collects have expired and 32 of the 36 ready keys take the
+    freed slots immediately. On the baseline tick 0 already shows 36 and the
+    live count reaches 72 after the rescan.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_cap_rescan.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, GRID_CORE_ANCHOR)
+
+    def step(index, seed=True):
+        nonlocal previous
+        if seed:
+            fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={OUTPUT: 0})
+            for anchor in GRID_FACTORIES:
+                fx.set(anchor[0], anchor[1], items={OUTPUT: 1})
+        fx.tick(1)
+        current = counters(fx, GRID_CORE_ANCHOR)
+        feed_ticks.extend(event_ticks(previous[0], current[0], index))
+        collect_ticks.extend(event_ticks(previous[1], current[1], index))
+        previous = current
+
+    step(0)
+    check("fx_cap_rescan.tick0", collect_ticks.count(0), CAP)
+
+    fx.remove(GRID_ORIGIN[0], GRID_ORIGIN[1])
+    step(1, seed=False)
+    check("fx_cap_rescan.broken", core_state(fx, GRID_CORE_ANCHOR)["formed"], False)
+    fx.place(GRID_ORIGIN[0], GRID_ORIGIN[1], SHELL)
+    step(2, seed=False)
+    check("fx_cap_rescan.restored", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+
+    for index in range(3, 16):
+        step(index)
+    factories = [fx.building(anchor[0], anchor[1])["items"].get(OUTPUT, 0) for anchor in GRID_FACTORIES]
+    core_alloy = fx.building(*GRID_CORE_ANCHOR)["items"].get(OUTPUT, 0)
+    print(f"OBS fx_cap_rescan after tick15 factories-alloy={set(factories)} core-alloy={core_alloy}")
+    check("fx_cap_rescan.rejected-after-rescan", sum(collect_ticks.count(t) for t in range(3, 16)), 0)
+    check("fx_cap_rescan.rejected-moves-factories", set(factories), {0})
+    check("fx_cap_rescan.rejected-moves-core", core_alloy, 36)
+
+    step(16)
+    active = active_series(feed_ticks, collect_ticks, 17)
+    print(f"OBS fx_cap_rescan collect_ticks={collect_ticks} active={active}")
+    check("fx_cap_rescan.released-at-16", collect_ticks.count(16), CAP)
+    check("fx_cap_rescan.max-active", max(active), CAP)
+    check("fx_cap_rescan.reaches-cap", CAP in active, True)
+    check("fx_cap_rescan.final-core-alloy", fx.building(*GRID_CORE_ANCHOR)["items"].get(OUTPUT, 0), 36)
+
+
+def test_fx_cap_two_cores_independent(fx):
+    """One full core must not block another core's ordinary feed effects.
+
+    Core A has 36 smelters and saturates its own 32 slots at tick 0; core B is
+    a separate 8x8 structure with one smelter. Both get a real feed move on
+    tick 0 and tick 8. B shows both effects (two live at tick 8, still far
+    below a global cap of 32) while A refuses its tick-8 attempt. A's refused
+    item still reaches its first smelter. On the baseline A shows 36 at tick 0.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    place_factories(
+        fx, ISOLATION_ORIGIN, SIZE, ISOLATION_CORE_ANCHOR,
+        [(ISOLATION_FACTORY_ANCHOR, SURGE_SMELTER)],
+    )
+    check("fx_cap_two_cores.formed-a", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    check("fx_cap_two_cores.formed-b", core_state(fx, ISOLATION_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+    reset_counters(fx, ISOLATION_CORE_ANCHOR)
+
+    events = {"a": [], "b": []}
+    previous = {"a": counters(fx, GRID_CORE_ANCHOR), "b": counters(fx, ISOLATION_CORE_ANCHOR)}
+    for index in range(9):
+        amount_a = {0: len(GRID_FACTORIES), 8: 1}.get(index, 0)
+        amount_b = 1 if index in (0, 8) else 0
+        fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": amount_a})
+        fx.set(ISOLATION_CORE_ANCHOR[0], ISOLATION_CORE_ANCHOR[1], items={"copper": amount_b})
+        fx.tick(1)
+        for key, anchor in (("a", GRID_CORE_ANCHOR), ("b", ISOLATION_CORE_ANCHOR)):
+            current = counters(fx, anchor)
+            events[key] += event_ticks(previous[key][0], current[0], index)
+            previous[key] = current
+
+    active_a = active_series(events["a"], [], 9)
+    active_b = active_series(events["b"], [], 9)
+    print(f"OBS fx_cap_two_cores a_feed_ticks={events['a']} b_feed_ticks={events['b']}")
+    print(f"OBS fx_cap_two_cores active-a={active_a} active-b={active_b}")
+    check("fx_cap_two_cores.a-max-active", max(active_a), CAP)
+    check("fx_cap_two_cores.a-reaches-cap", CAP in active_a, True)
+    check("fx_cap_two_cores.a-tick0", events["a"].count(0), CAP)
+    check("fx_cap_two_cores.a-rejected-at-8", events["a"].count(8), 0)
+    check("fx_cap_two_cores.b-tick0", events["b"].count(0), 1)
+    check("fx_cap_two_cores.b-tick8", events["b"].count(8), 1)
+    check("fx_cap_two_cores.b-max-active", max(active_b), 2)
+    check("fx_cap_two_cores.a-first-copper",
+          fx.building(*GRID_FACTORIES[0])["items"].get("copper", 0), 2)
+    check("fx_cap_two_cores.b-factory-copper",
+          fx.building(*ISOLATION_FACTORY_ANCHOR)["items"].get("copper", 0), 2)
+
+
+def test_fx_cap_boost_lifetime(fx):
+    """A real boost must not shorten the 32 slots' 12/16-tick lifetime.
+
+    The core and all 36 smelters receive ``Building.applyBoost(2.0, 200)``.
+    The same tick-0/8/12/16/20 schedule as the unboosted throttle test is run:
+    tick 8 stays silent, tick 12 is the first tick that may show again (the
+    feed lifetime is still 12 despite timeScale=2), tick 16 is inside the
+    ordinary 8-tick window and tick 20 is the next shown effect. A slot timer
+    that used delta()/edelta()/scaled time would free the tick-0 effects by
+    tick 6 and wrongly allow tick 8; a window that scaled would move tick 16
+    and tick 20. All items still move and the final scales stay above 1.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_cap_boost.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    applied_core = fx.boost(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], BOOST_INTENSITY, BOOST_DURATION)
+    check("fx_cap_boost.core-applied", applied_core["timeScale"] > 1, True)
+    applied_factories = [
+        fx.boost(anchor[0], anchor[1], BOOST_INTENSITY, BOOST_DURATION)["timeScale"]
+        for anchor in GRID_FACTORIES
+    ]
+    check("fx_cap_boost.factories-applied", all(value > 1 for value in applied_factories), True)
+
+    feed_ticks, collect_ticks = run_cap_feed_schedule(fx)
+    active = active_series(feed_ticks, collect_ticks, GRID_TICKS)
+    print(f"OBS fx_cap_boost feed_ticks={feed_ticks} collect_ticks={collect_ticks} active={active}")
+    check("fx_cap_boost.max-active", max(active), CAP)
+    check("fx_cap_boost.reaches-cap", CAP in active, True)
+    check("fx_cap_boost.tick0", feed_ticks.count(0), CAP)
+    check("fx_cap_boost.rejected-at-8", feed_ticks.count(8), 0)
+    check("fx_cap_boost.released-at-12", feed_ticks.count(12), 1)
+    check("fx_cap_boost.throttled-at-16", feed_ticks.count(16), 0)
+    check("fx_cap_boost.window-restored-at-20", feed_ticks.count(20), 1)
+    check("fx_cap_boost.total", (len(feed_ticks), len(collect_ticks)), (34, 0))
+
+    core_scale = scale(fx, GRID_CORE_ANCHOR)
+    factory_scale = scale(fx, GRID_FACTORIES[0])
+    print(f"OBS fx_cap_boost core-scale={core_scale} factory-scale={factory_scale}")
+    check_true("fx_cap_boost.core-still-boosted", core_scale > 1)
+    check_true("fx_cap_boost.factory-still-boosted", factory_scale > 1)
+    check("fx_cap_boost.moved-first",
+          fx.building(*GRID_FACTORIES[0])["items"].get("copper", 0), 5)
+
+
+def test_fx_boost_liquid_window(fx):
+    """The 30-tick liquid window still ignores a real boost.
+
+    One electrolyzer gets a real water feed and a real ozone/hydrogen collect
+    every tick for 60 ticks after the core and factory are boosted through
+    ``applyBoost(2.0, 200)``. Both liquid directions must still show exactly at
+    ticks 0 and 30, with timeScale above 1 at the end.
+    """
+    fx.reset(48, 48)
+    place_single_factory(fx, ELECTROLYZER, ELECTROLYZER_ANCHOR, power=True)
+    check("fx_boost_liquid.formed", core_fields(fx)["formed"], True)
+    reset_counters(fx)
+
+    applied_core = fx.boost(CORE_ANCHOR[0], CORE_ANCHOR[1], BOOST_INTENSITY, BOOST_DURATION)
+    applied_factory = fx.boost(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], BOOST_INTENSITY, BOOST_DURATION)
+    check("fx_boost_liquid.core-applied", applied_core["timeScale"] > 1, True)
+    check("fx_boost_liquid.factory-applied", applied_factory["timeScale"] > 1, True)
+
+    feed_ticks = []
+    collect_ticks = []
+    previous = counters(fx, CORE_ANCHOR)
+    for index in range(60):
+        fx.set(
+            CORE_ANCHOR[0], CORE_ANCHOR[1],
+            liquids={WATER: 200, "ozone": 0, "hydrogen": 0},
+        )
+        fx.set(
+            ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1],
+            liquids={WATER: 0, "ozone": 10, "hydrogen": 10},
+        )
+        fx.tick(1)
+        current = counters(fx, CORE_ANCHOR)
+        feed_ticks += event_ticks(previous[0], current[0], index)
+        collect_ticks += event_ticks(previous[1], current[1], index)
+        previous = current
+
+    print(f"OBS fx_boost_liquid feed_ticks={feed_ticks} collect_ticks={collect_ticks}")
+    check("fx_boost_liquid.feed-events", feed_ticks, [0, 30])
+    check("fx_boost_liquid.collect-events", collect_ticks, [0, 30])
+    check_true("fx_boost_liquid.core-still-boosted", scale(fx, CORE_ANCHOR) > 1)
+    check_true("fx_boost_liquid.factory-still-boosted", scale(fx, ELECTROLYZER_ANCHOR) > 1)
+    core = fx.building(*CORE_ANCHOR)
+    check_true("fx_boost_liquid.moved", sum(core["liquids"].values()) > 0)
+
+
+def test_fx_cap_reload_new_object(fx):
+    """A reloaded core is a new object: its active slots start empty.
+
+    The grid core is saturated with 32 feed effects and saved at once, so the
+    old effects would still be alive on the unscaled clock. After the real
+    save/load round trip the new core object has no active records and cleared
+    logs: one real feed move on the first loaded tick is shown immediately.
+    This passes on the baseline too and pins the runtime-only ownership of the
+    slot records.
+    """
+    fx.reset(48, 48)
+    place_factories(fx, GRID_ORIGIN, GRID_SIZE, GRID_CORE_ANCHOR, grid_layout())
+    check("fx_cap_reload.formed", core_state(fx, GRID_CORE_ANCHOR)["formed"], True)
+    reset_counters(fx, GRID_CORE_ANCHOR)
+
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": len(GRID_FACTORIES)})
+    fx.tick(1)
+    check("fx_cap_reload.before-saturated", counters(fx, GRID_CORE_ANCHOR)[0], CAP)
+    saved = fx.save()
+    check_true("fx_cap_reload.save-written", saved["size"] > 0)
+
+    loaded = fx.load()
+    check("fx_cap_reload.load-state", loaded["state"], "playing")
+    fx.set(GRID_CORE_ANCHOR[0], GRID_CORE_ANCHOR[1], items={"copper": 1})
+    fx.tick(1)
+    state = core_state(fx, GRID_CORE_ANCHOR)
+    print(f"OBS fx_cap_reload after-load formed={state['formed']} feed={state['feedFxEmissions']} "
+          f"collect={state['collectFxEmissions']}")
+    check("fx_cap_reload.new-core-formed", state["formed"], True)
+    check("fx_cap_reload.empty-active-slots", state["feedFxEmissions"], 1)
 
 
 # the seven block sprites and both bundles of AC-1, plus the classes this task adds

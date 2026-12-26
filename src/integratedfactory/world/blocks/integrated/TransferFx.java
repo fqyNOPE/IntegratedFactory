@@ -2,6 +2,7 @@ package integratedfactory.world.blocks.integrated;
 
 import arc.graphics.Color;
 import arc.struct.ObjectMap;
+import arc.util.Time;
 import integratedfactory.content.Fx;
 import mindustry.gen.Building;
 
@@ -27,25 +28,37 @@ import static mindustry.Vars.*;
  * is cleared by a structure rescan and never saved, synced or sent over the
  * network.
  *
- * <p>Every window here is counted in ticks of the core itself
- * ({@code FactoryCoreBuild.fxTick}), not in {@code Time.time}, and it advances
- * once per core {@code updateTile} regardless of the building's {@code timeScale}.
- * A core or interior factory boosted through {@code applyBoost} therefore keeps
- * exactly the same item window: the throttle must stay on this unscaled tick
- * count and never be switched to {@code delta()} / {@code edelta()} or scaled by
- * {@code timeScale}. The interval
- * must not be compared against {@code Time.time} directly: that clock is
- * scaled by {@code Time.delta}, and the delta provider is a runtime detail
- * (Arc's default is {@code min(graphics.getDeltaTime() * 60f, 3f)}, so it
- * advances in ticks in v160.8, but a paused or heavily hitched frame moves it
- * by something other than one). Vanilla converts the same way: {@code
- * Block.dumpTime} is documented in ticks (5 = 12 times per second,
- * {@code Block.java:444-445}) and {@code Drill} hands that tick count straight
- * to {@code timer(...)} ({@code Drill.java:288}); a building timer compares
- * against {@code Time.time} ({@code Building.timer(int, float)} uses
- * {@code arc.util.Interval}), so every such window depends on what
- * {@code Time.time} means. Counting the core's own ticks keeps the window
- * exact: one update is one tick, whatever the frame rate does.
+ * <p>Two different unscaled clocks are used here, on purpose. Every throttle
+ * window is counted in ticks of the core itself
+ * ({@code FactoryCoreBuild.fxTick}), which advances once per core
+ * {@code updateTile}: one update is one tick, whatever the frame rate or a
+ * boost's {@code timeScale} does. The throttle must stay on that count and
+ * never be switched to {@code delta()} / {@code edelta()} or scaled by
+ * {@code timeScale}; comparing it with {@code Time.time} would let a paused or
+ * hitched frame move a window by something other than one tick. Vanilla
+ * converts the same way: {@code Block.dumpTime} is documented in ticks (5 = 12
+ * times per second, {@code Block.java:444-445}) and {@code Drill} hands that
+ * tick count straight to {@code timer(...)} ({@code Drill.java:288}); a
+ * building timer compares against {@code Time.time}
+ * ({@code Building.timer(int, float)} uses {@code arc.util.Interval}).
+ *
+ * <p>The at-most-{@link #maxActive} live slot records, in contrast, follow the
+ * lifetime of the client Effect itself on the global unscaled {@code Time.time}
+ * clock. In v160.8 {@code EffectState.update()} adds {@code Time.delta} to its
+ * own {@code time} and removes the effect once {@code time >= lifetime}, while
+ * {@code Time.update()} adds that same delta to {@code Time.time}. A slot
+ * therefore expires at emission time plus the effect lifetime; it is never
+ * multiplied by a building's {@code timeScale}, which only reaches
+ * {@code delta()} / {@code edelta()}. Both {@code Fx.itemTransfer} (12 ticks,
+ * also reused by the liquid feed) and {@link Fx#collectRay} (16 ticks) obey
+ * this rule.
+ *
+ * <p>The throttle is checked before the cap: an attempt that is inside its
+ * window never reaches the slot check, and one that reaches the slot check and
+ * is refused must not mark the throttle or increment the emission counters.
+ * Slots belong to the building object, not to the structure: a rescan still
+ * clears all four throttle logs (see {@link Log}), but live slot records keep
+ * counting down until their effects actually end.
  *
  * <p>The counters grow in headless too, because the verification fixture has no
  * renderer and would otherwise see nothing. They are incremented before the
@@ -76,6 +89,21 @@ public final class TransferFx{
      * work, and one per 0.42 s read as a busy stream around the sprite.
      */
     public static final long ambientInterval = 100L;
+    /**
+     * Most transfer effects one core may have alive at once, shared by items
+     * and liquids in both directions. An emission occupies one slot for the
+     * whole lifetime of its effect; the particles drawn inside one effect do
+     * not split the count. Ambient motes, the dome, state bars and other direct
+     * drawing are not part of this pool.
+     */
+    public static final int maxActive = 32;
+    /**
+     * Lifetime of a feed effect: v160.8 {@code Fx.itemTransfer} is created with
+     * {@code new Effect(12f, ...)}. The liquid feed reuses that same effect.
+     */
+    public static final float feedLifetime = 12f;
+    /** Lifetime of the collect beam: {@link Fx#collectRay} is a 16-tick Effect. */
+    public static final float collectLifetime = 16f;
 
     private TransferFx(){
     }
@@ -105,6 +133,47 @@ public final class TransferFx{
 
         public void mark(Building target, long tick){
             last.put(target, tick);
+        }
+    }
+
+    /**
+     * The live transfer slots of one core, independent of the throttle
+     * {@link Log}s. The storage is fixed at {@link #maxActive} entries and
+     * belongs to the building object: a new building starts empty, nothing is
+     * saved or synced, and a structure rescan never clears it. Expired entries
+     * are released before every admission, so a free slot can be used by a
+     * later real move in the same tick; a refused attempt adds no entry and
+     * leaves no pending emission.
+     */
+    public static final class Active{
+        private final float[] expires = new float[maxActive];
+        private int count;
+
+        public void clear(){
+            count = 0;
+        }
+
+        /** Drops every slot whose effect lifetime ended at or before {@code now}. */
+        public void release(float now){
+            int kept = 0;
+            for(int i = 0; i < count; i++){
+                if(expires[i] > now){
+                    expires[kept++] = expires[i];
+                }
+            }
+            count = kept;
+        }
+
+        /**
+         * Releases due slots, then reserves one for an effect of
+         * {@code lifetime} starting at {@code now}. Returns false without
+         * changing anything when all {@link #maxActive} slots are still alive.
+         */
+        public boolean acquire(float now, float lifetime){
+            release(now);
+            if(count >= maxActive) return false;
+            expires[count++] = now + lifetime;
+            return true;
         }
     }
 
@@ -139,6 +208,8 @@ public final class TransferFx{
 
     private static void feed(FactoryCore.FactoryCoreBuild core, Log log, Building factory, Color color, long interval){
         if(!active() || !log.ready(factory, core.fxTick, interval)) return;
+        //the throttle check comes first; a refused slot must not spend the window
+        if(!core.fxActive.acquire(Time.time, feedLifetime)) return;
 
         log.mark(factory, core.fxTick);
         core.feedFxEmissions++;
@@ -149,6 +220,8 @@ public final class TransferFx{
 
     private static void collect(FactoryCore.FactoryCoreBuild core, Log log, Building factory, Color color, long interval){
         if(!active() || !log.ready(factory, core.fxTick, interval)) return;
+        //the throttle check comes first; a refused slot must not spend the window
+        if(!core.fxActive.acquire(Time.time, collectLifetime)) return;
 
         log.mark(factory, core.fxTick);
         core.collectFxEmissions++;
