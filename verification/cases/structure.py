@@ -1,7 +1,7 @@
 """Structure scanning, the formed state and team isolation of an integrated factory (tasks #5, #30, #36).
 
 A core is formed when it sits in the two-tile-thick frame of a closed shell
-rectangle 8 to 16 tiles wide and high, with ports and shells allowed on the
+rectangle 6 to 26 tiles wide and high, with ports and shells allowed on the
 frame and nothing but factories, ports or air in the interior. The game must
 recompute the state on the tick after a tile change, not on a fixed timer, so
 every case places blocks first, then calls ``fx.tick(1)`` and only then reads
@@ -36,10 +36,10 @@ LIQUID_OUTPUT = PREFIX + "liquid-output-port"
 PRESS = "multi-press"
 GENERATOR = "power-source"
 
-# the structure model in the spec: 2 thick, 8..16 inclusive
+# the structure model: 2 thick, 6..26 inclusive
 BAND = 2
-MIN_SIZE = 8
-MAX_SIZE = 16
+MIN_SIZE = 6
+MAX_SIZE = 26
 
 # state fields FactoryCore.FactoryCoreBuild exposes, read through the fixture
 STATE_FIELDS = ("formed", "failReason", "boundsX", "boundsY", "boundsWidth", "boundsHeight")
@@ -141,26 +141,46 @@ def test_removed_frame_cell_fails(fx):
 
 
 def test_size_out_of_range(fx):
-    """7x7 and 17x17 frames do not form even with the core in the band."""
+    """The inclusive bounds are 6x6..26x26; 5x5 and 27x27 do not form."""
     fx.reset(48, 48)
-    place_frame(fx, 4, 4, 7, 7)
+    place_frame(fx, 4, 4, 5, 5)
     small = (4, 7)
     fx.place(small[0], small[1], CORE)
     fx.tick(1)
     state = core_state(fx, small)
-    check("structure.7x7.formed", state["formed"], False)
-    check("structure.7x7.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.7x7.bounds", bounds(state), (4, 4, 7, 7))
+    check("structure.below-min.formed", state["formed"], False)
+    check("structure.below-min.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.below-min.bounds", bounds(state), (4, 4, 5, 5))
 
     fx.reset(48, 48)
-    place_frame(fx, 20, 4, 17, 17)
+    place_frame(fx, 20, 4, 27, 27)
     large = (20, 11)
     fx.place(large[0], large[1], CORE)
     fx.tick(1)
     state = core_state(fx, large)
-    check("structure.17x17.formed", state["formed"], False)
-    check("structure.17x17.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.17x17.bounds", bounds(state), (20, 4, 17, 17))
+    check("structure.above-max.formed", state["formed"], False)
+    check("structure.above-max.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.above-max.bounds", bounds(state), (20, 4, 27, 27))
+
+    fx.reset(96, 96)
+    place_frame(fx, 30, 30, 6, 6)
+    minimum = (30, 32)
+    fx.place(minimum[0], minimum[1], CORE)
+    fx.tick(1)
+    state = core_state(fx, minimum)
+    check("structure.min-size.formed", state["formed"], True)
+    check("structure.min-size.reason", state["failReason"], NONE)
+    check("structure.min-size.bounds", bounds(state), (30, 30, 6, 6))
+
+    fx.reset(96, 96)
+    place_frame(fx, 30, 30, 26, 26)
+    maximum = (30, 32)
+    fx.place(maximum[0], maximum[1], CORE)
+    fx.tick(1)
+    state = core_state(fx, maximum)
+    check("structure.max-size.formed", state["formed"], True)
+    check("structure.max-size.reason", state["failReason"], NONE)
+    check("structure.max-size.bounds", bounds(state), (30, 30, 26, 26))
 
 
 def test_core_off_the_band(fx):
@@ -859,7 +879,7 @@ def test_team_power_isolation_preserved(fx):
 # ---------------------------------------------------------------------------
 # Local invalidation (tasks #39 and #43)
 #
-# A formed core depends on its +-16 read box; an unformed core also covers the
+# A formed core depends on its +-maxSize read box; an unformed core also covers the
 # connected frame-part bounding box plus an adjacent ring reported by its last
 # scan. A core also rescans on a first scan or after a global reload.
 # scanCount counts the real scanStructure() calls; lastChange only follows
@@ -876,17 +896,17 @@ def test_team_power_isolation_preserved(fx):
 
 
 def test_invalidation_formed_read_box(fx):
-    """A formed 16x16 core scans for in-box and +-16 changes, never for +-17 or remote ones."""
-    fx.reset(48, 48)
-    # 16x16 frame x20..35, y22..37; core anchor (24,22) -> box x8..40, y6..38 (all on-map)
-    place_frame(fx, 20, 22, 16, 16)
-    anchor = (24, 22)
+    """A formed core scans for +-26 changes, never for +-27 or remote ones."""
+    fx.reset(96, 96)
+    # 16x16 frame x32..47, y32..47; core anchor (36,32) -> box x10..62, y6..58 (all on-map)
+    place_frame(fx, 32, 32, 16, 16)
+    anchor = (36, 32)
     fx.place(anchor[0], anchor[1], CORE)
     fx.tick(1)
 
     state = core_probe(fx, anchor)
     check("structure.invalidation.formed", state["formed"], True)
-    check("structure.invalidation.bounds", bounds(state), (20, 22, 16, 16))
+    check("structure.invalidation.bounds", bounds(state), (32, 32, 16, 16))
     check("structure.invalidation.first-scan", state["scanCount"], 1)
     check("structure.invalidation.first-last-change", state["lastChange"] != -2, True)
 
@@ -899,24 +919,24 @@ def test_invalidation_formed_read_box(fx):
 
     # Remote change far outside the box: neither scanCount nor lastChange follows.
     before = core_probe(fx, anchor)
-    fx.place(45, 45, "copper-wall")
+    fx.place(82, 82, "copper-wall")
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.remote.place.no-scan", state["scanCount"], before["scanCount"])
     check("structure.invalidation.remote.place.last-change", state["lastChange"], before["lastChange"])
     check("structure.invalidation.remote.place.still-formed", state["formed"], True)
-    fx.remove(45, 45)
+    fx.remove(82, 82)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.remote.remove.no-scan", state["scanCount"], before["scanCount"])
     check("structure.invalidation.remote.remove.last-change", state["lastChange"], before["lastChange"])
 
-    # Inclusive +-16 boundary: a relevant frame-part change on all four sides
+    # Inclusive +-26 boundary: a relevant frame-part change on all four sides
     # and at all four corners hits exactly once. An isolated shell cannot form
     # a replacement rectangle, so the original formed state must stay intact.
     hits = (
-        (40, 22), (24, 38), (8, 22), (24, 6),
-        (40, 38), (8, 6), (40, 6), (8, 38),
+        (62, 32), (36, 58), (10, 32), (36, 6),
+        (62, 58), (10, 6), (62, 6), (10, 58),
     )
     for x, y in hits:
         before = scan_count(fx, anchor)
@@ -924,7 +944,7 @@ def test_invalidation_formed_read_box(fx):
         fx.tick(1)
         check(f"structure.invalidation.hit-{x}-{y}.place", scan_count(fx, anchor) - before, 1)
         check(f"structure.invalidation.hit-{x}-{y}.formed", core_state(fx, anchor)["formed"], True)
-        check(f"structure.invalidation.hit-{x}-{y}.bounds", bounds(core_state(fx, anchor)), (20, 22, 16, 16))
+        check(f"structure.invalidation.hit-{x}-{y}.bounds", bounds(core_state(fx, anchor)), (32, 32, 16, 16))
         before = scan_count(fx, anchor)
         fx.remove(x, y)
         fx.tick(1)
@@ -933,8 +953,8 @@ def test_invalidation_formed_read_box(fx):
 
     # One tile past the boundary on every side and at the corners: no scan.
     misses = (
-        (41, 22), (24, 39), (7, 22), (24, 5),
-        (41, 38), (40, 39), (7, 6), (8, 5),
+        (63, 32), (36, 59), (9, 32), (36, 5),
+        (63, 58), (62, 59), (9, 6), (10, 5),
     )
     for x, y in misses:
         before = core_probe(fx, anchor)
@@ -950,16 +970,16 @@ def test_invalidation_formed_read_box(fx):
 
     # Several changes in one tick merge into one scan, even when a remote change is mixed in.
     before = scan_count(fx, anchor)
-    fx.place(40, 22, SHELL)
-    fx.place(24, 38, SHELL)
-    fx.place(45, 45, SHELL)
+    fx.place(62, 32, SHELL)
+    fx.place(36, 58, SHELL)
+    fx.place(70, 70, SHELL)
     fx.tick(1)
     check("structure.invalidation.multi-change.place", scan_count(fx, anchor) - before, 1)
     check("structure.invalidation.multi-change.still-formed", core_probe(fx, anchor)["formed"], True)
     before = scan_count(fx, anchor)
-    fx.remove(40, 22)
-    fx.remove(24, 38)
-    fx.remove(45, 45)
+    fx.remove(62, 32)
+    fx.remove(36, 58)
+    fx.remove(70, 70)
     fx.tick(1)
     check("structure.invalidation.multi-change.remove", scan_count(fx, anchor) - before, 1)
     check("structure.invalidation.multi-change.restored", core_state(fx, anchor)["formed"], True)
@@ -1074,33 +1094,33 @@ def test_invalidation_shared_read_boxes(fx):
     check("structure.invalidation.shared.restore-left-bounds", bounds(core_probe(fx, left)), (4, 4, 8, 8))
     check("structure.invalidation.shared.restore-right-bounds", bounds(core_probe(fx, right)), (10, 4, 8, 8))
 
-    # Right-only relevant tile (25,10): an isolated shell inside right's box
-    # x0..30,y0..20, outside left's x0..20.
+    # Right-only relevant tile (35,10): an isolated shell inside right's
+    # x0..40,y0..30 box, outside left's x0..30,y0..33 box.
     before = counts()
-    fx.place(25, 10, SHELL)
+    fx.place(35, 10, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.right-only.place-left", after[0] - before[0], 0)
     check("structure.invalidation.shared.right-only.place-right", after[1] - before[1], 1)
     check("structure.invalidation.shared.right-only.place-formed", core_state(fx, right)["formed"], True)
     before = counts()
-    fx.remove(25, 10)
+    fx.remove(35, 10)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.right-only.remove-left", after[0] - before[0], 0)
     check("structure.invalidation.shared.right-only.remove-right", after[1] - before[1], 1)
 
-    # Left-only relevant tile (10,22): an isolated shell inside left's box
-    # y0..23, outside right's y0..20.
+    # Left-only relevant tile (10,32): an isolated shell inside left's box
+    # y0..33, outside right's y0..30.
     before = counts()
-    fx.place(10, 22, SHELL)
+    fx.place(10, 32, SHELL)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.left-only.place-left", after[0] - before[0], 1)
     check("structure.invalidation.shared.left-only.place-right", after[1] - before[1], 0)
     check("structure.invalidation.shared.left-only.place-formed", core_state(fx, left)["formed"], True)
     before = counts()
-    fx.remove(10, 22)
+    fx.remove(10, 32)
     fx.tick(1)
     after = counts()
     check("structure.invalidation.shared.left-only.remove-left", after[0] - before[0], 1)
@@ -1122,7 +1142,7 @@ def test_invalidation_shared_read_boxes(fx):
     # Same tick: shared hit + right-only hit + remote change -> one scan per hit core.
     before = counts()
     fx.place(10, 8, ITEM_INPUT)
-    fx.place(25, 10, SHELL)
+    fx.place(35, 10, SHELL)
     fx.place(35, 35, SHELL)
     fx.tick(1)
     after = counts()
@@ -1156,14 +1176,14 @@ def test_invalidation_shared_read_boxes(fx):
 def test_invalidation_unformed_fallback_range(fx):
     """An unformed core tracks fallback's connected range plus one ring, then shrinks it.
 
-    The core sits at (30,30) and a connected shell bar reaches x50, 20 tiles
-    from the anchor (outside the +-16 candidate box). The old scan's BFS reads
+    The core sits at (30,30) and a connected shell bar reaches x60, 30 tiles
+    from the anchor (beyond the +-26 candidate box). The old scan's BFS reads
     that whole bar and reports SIZE_OUT_OF_RANGE with its bounding box, so a
     change in the far part of the bar or on its adjacent edge must still scan.
     """
     fx.reset(80, 80)
     anchor = (30, 30)
-    for x in range(32, 51):
+    for x in range(32, 61):
         fx.place(x, 30, SHELL)
     fx.place(anchor[0], anchor[1], CORE)
     fx.tick(1)
@@ -1172,68 +1192,68 @@ def test_invalidation_unformed_fallback_range(fx):
     check("structure.invalidation.fallback.initial-scan", state["scanCount"], 1)
     check("structure.invalidation.fallback.initial-not-formed", state["formed"], False)
     check("structure.invalidation.fallback.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.invalidation.fallback.initial-bounds", bounds(state), (30, 30, 21, 2))
+    check("structure.invalidation.fallback.initial-bounds", bounds(state), (30, 30, 31, 2))
 
-    # Unrelated far change outside the expanded dependency (which reaches x51): no scan.
+    # Unrelated relevant change outside the expanded dependency (which reaches x61): no scan.
     before = core_probe(fx, anchor)
-    fx.place(60, 60, "copper-wall")
+    fx.place(70, 70, SHELL)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.remote.no-scan", state["scanCount"], before["scanCount"])
     check("structure.invalidation.fallback.remote.last-change", state["lastChange"], before["lastChange"])
-    check("structure.invalidation.fallback.remote.bounds-unchanged", bounds(state), (30, 30, 21, 2))
-    fx.remove(60, 60)
+    check("structure.invalidation.fallback.remote.bounds-unchanged", bounds(state), (30, 30, 31, 2))
+    fx.remove(70, 70)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.remote.remove-no-scan", state["scanCount"], before["scanCount"])
 
-    # Adjacent tile x51 is outside +-16 (max x46) but on the BFS bounding box's next ring.
+    # Adjacent tile x61 is outside +-26 (max x56) but on the BFS bounding box's next ring.
     before = core_probe(fx, anchor)
-    fx.place(51, 30, SHELL)
+    fx.place(61, 30, SHELL)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.adjacent-ring.scan", state["scanCount"] - before["scanCount"], 1)
     check("structure.invalidation.fallback.adjacent-ring.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.invalidation.fallback.adjacent-ring.bounds", bounds(state), (30, 30, 22, 2))
+    check("structure.invalidation.fallback.adjacent-ring.bounds", bounds(state), (30, 30, 32, 2))
     before = core_probe(fx, anchor)
-    fx.remove(51, 30)
+    fx.remove(61, 30)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.adjacent-ring.remove-scan", state["scanCount"] - before["scanCount"], 1)
-    check("structure.invalidation.fallback.adjacent-ring.remove-bounds", bounds(state), (30, 30, 21, 2))
+    check("structure.invalidation.fallback.adjacent-ring.remove-bounds", bounds(state), (30, 30, 31, 2))
 
-    # Remove a far connected shell at x48 (outside +-16): fallback's component now
-    # ends at x47, so the result and the dependency both shrink.
+    # Remove a far connected shell at x58 (outside +-26): fallback's component now
+    # ends at x57, so the result and the dependency both shrink.
     before = core_probe(fx, anchor)
-    fx.remove(48, 30)
+    fx.remove(58, 30)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.connected-far.scan", state["scanCount"] - before["scanCount"], 1)
     check("structure.invalidation.fallback.connected-far.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.invalidation.fallback.connected-far.bounds", bounds(state), (30, 30, 18, 2))
+    check("structure.invalidation.fallback.connected-far.bounds", bounds(state), (30, 30, 28, 2))
 
-    # The new dependency reaches x48 (bbox max 47 plus its adjacent ring). x49 is
+    # The new dependency reaches x58 (bbox max 57 plus its adjacent ring). x59 is
     # now outside, so removing that disconnected shell must not scan.
     before = core_probe(fx, anchor)
-    fx.remove(49, 30)
+    fx.remove(59, 30)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.shrunk.outside-no-scan", state["scanCount"] - before["scanCount"], 0)
     check("structure.invalidation.fallback.shrunk.outside-last-change", state["lastChange"], before["lastChange"])
-    check("structure.invalidation.fallback.shrunk.outside-bounds", bounds(state), (30, 30, 18, 2))
+    check("structure.invalidation.fallback.shrunk.outside-bounds", bounds(state), (30, 30, 28, 2))
 
-    # x48 is inside the shrunk dependency (and adjacent to the connected bar): scan.
+    # x58 is inside the shrunk dependency (and adjacent to the connected bar): scan.
     before = core_probe(fx, anchor)
-    fx.place(48, 30, SHELL)
+    fx.place(58, 30, SHELL)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.shrunk.inside-scan", state["scanCount"] - before["scanCount"], 1)
     check("structure.invalidation.fallback.shrunk.inside-reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.invalidation.fallback.shrunk.inside-bounds", bounds(state), (30, 30, 19, 2))
+    check("structure.invalidation.fallback.shrunk.inside-bounds", bounds(state), (30, 30, 29, 2))
 
     # Remove the bar and build a closed 8x8 frame around the same core in one tick.
     before = core_probe(fx, anchor)
-    for x in list(range(32, 49)) + [50]:
+    for x in list(range(32, 59)) + [60]:
         fx.remove(x, 30)
     for x, y in frame_cells(30, 28, 8, 8):
         if 30 <= x <= 31 and 30 <= y <= 31:
@@ -1246,10 +1266,10 @@ def test_invalidation_unformed_fallback_range(fx):
     check("structure.invalidation.fallback.recovered-reason", state["failReason"], NONE)
     check("structure.invalidation.fallback.recovered-bounds", bounds(state), (30, 28, 8, 8))
 
-    # Once formed the dependency is just +-16 again: a relevant frame-part
-    # change at x49 no longer triggers a scan.
+    # Once formed the dependency is just +-26 again: a relevant frame-part
+    # change at x57 no longer triggers a scan.
     before = core_probe(fx, anchor)
-    fx.place(49, 30, SHELL)
+    fx.place(57, 30, SHELL)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.invalidation.fallback.formed-scope.no-scan", state["scanCount"] - before["scanCount"], 0)
@@ -1301,7 +1321,7 @@ def shared_trigger(count):
 
 
 def oversized_width(count):
-    return max(18, 8 + 6 * count)
+    return max(27, 8 + 6 * count)
 
 
 def build_oversized(fx, count):
@@ -1561,25 +1581,25 @@ def test_invalidation_large_shell_left_footprint(fx):
     fx.reset(64, 64)
     anchor = (40, 30)
     fx.place(anchor[0], anchor[1], CORE)
-    for x in range(16, 40):
+    for x in range(14, 40):
         fx.place(x, 30, SHELL)
     fx.tick(2)
 
     state = core_probe(fx, anchor)
     check("structure.footprint.left-shell.initial-formed", state["formed"], False)
     check("structure.footprint.left-shell.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.footprint.left-shell.initial-bounds", bounds(state), (16, 30, 26, 2))
+    check("structure.footprint.left-shell.initial-bounds", bounds(state), (14, 30, 28, 2))
     dependency = dependency_of(fx, anchor)
-    check("structure.footprint.left-shell.old-dependency-min-x", dependency["dependencyMinX"], 15)
+    check("structure.footprint.left-shell.old-dependency-min-x", dependency["dependencyMinX"], 13)
 
-    # The anchor (14,30) is outside the old dependency; its footprint cell
-    # (15,30)/(15,31) is the tile on the old left ring that connects to x16.
-    fx.place(14, 30, SHELL_LARGE)
+    # The anchor (12,30) is outside the old +-26 box and dependency; its footprint
+    # cell (13,30)/(13,31) is on the old left ring that connects to x14.
+    fx.place(12, 30, SHELL_LARGE)
     fx.tick(1)
     state = core_probe(fx, anchor)
     check("structure.footprint.left-shell.formed", state["formed"], False)
     check("structure.footprint.left-shell.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.footprint.left-shell.bounds", bounds(state), (14, 30, 28, 2))
+    check("structure.footprint.left-shell.bounds", bounds(state), (12, 30, 30, 2))
 
 
 def test_invalidation_large_shell_bottom_footprint(fx):
@@ -1612,18 +1632,18 @@ def test_invalidation_large_core_left_footprint(fx):
     """Placing a 2x2 controller at L-2 refreshes the existing controller through its L-1 footprint cell."""
     fx.reset(64, 64)
     anchor = (40, 30)
-    new_core = (14, 30)
+    new_core = (12, 30)
     fx.place(anchor[0], anchor[1], CORE)
-    for x in range(16, 40):
+    for x in range(14, 40):
         fx.place(x, 30, SHELL)
     fx.tick(2)
 
     state = core_probe(fx, anchor)
     check("structure.footprint.left-core.initial-formed", state["formed"], False)
     check("structure.footprint.left-core.initial-reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.footprint.left-core.initial-bounds", bounds(state), (16, 30, 26, 2))
+    check("structure.footprint.left-core.initial-bounds", bounds(state), (14, 30, 28, 2))
     dependency = dependency_of(fx, anchor)
-    check("structure.footprint.left-core.old-dependency-min-x", dependency["dependencyMinX"], 15)
+    check("structure.footprint.left-core.old-dependency-min-x", dependency["dependencyMinX"], 13)
 
     fx.place(new_core[0], new_core[1], CORE)
     fx.tick(1)
@@ -1631,4 +1651,4 @@ def test_invalidation_large_core_left_footprint(fx):
         state = core_probe(fx, point)
         check(f"structure.footprint.left-core.{label}-formed", state["formed"], False)
         check(f"structure.footprint.left-core.{label}-reason", state["failReason"], SIZE_OUT_OF_RANGE)
-        check(f"structure.footprint.left-core.{label}-bounds", bounds(state), (14, 30, 28, 2))
+        check(f"structure.footprint.left-core.{label}-bounds", bounds(state), (12, 30, 30, 2))

@@ -30,7 +30,7 @@ import mindustry.world.Tile;
  * comparison until it falls inside that core's box.
  *
  * <p>For a formed core the box is the candidate/prefix window around the anchor:
- * {@code [x-16, x+16] x [y-16, y+16]}, clipped to the map. That includes the one
+ * {@code [x-maxSize, x+maxSize] x [y-maxSize, y+maxSize]}, clipped to the map. That includes the one
  * extra anchor column/row outside the prefix window used to find a neighbouring
  * core, and covers a formed core's scan. An unformed core's full invalidation
  * range is wider: {@link FactoryCore.FactoryCoreBuild} also keeps the
@@ -43,7 +43,7 @@ import mindustry.world.Tile;
  * The tracker never reads all tiles or iterates all cores.
  */
 public final class StructureInvalidation{
-    /** Reach of a scan from the core anchor; the prefix window spans anchor-15..anchor+16 and a core anchor may sit one tile further out. */
+    /** Reach of a scan from the core anchor; the prefix window spans anchor-(maxSize-1)..anchor+maxSize and another core anchor may sit one tile further out. */
     static final int radius = FactoryStructure.maxSize;
     /** Bucket edge in tiles. A bucket's revision is the newest relevant change it contains. */
     private static final int bucketShift = 4;
@@ -178,7 +178,7 @@ public final class StructureInvalidation{
 
     /**
      * Whether any recorded relevant change after {@code seenRevision} lies in the
-     * candidate/prefix box {@code [cx-16, cx+16] x [cy-16, cy+16]} around the
+     * candidate/prefix box {@code [cx-maxSize, cx+maxSize] x [cy-maxSize, cy+maxSize]} around the
      * core anchor. This is the complete range for a formed core, but only the
      * base range for an unformed core: its fallback dependency box from
      * {@link FactoryStructure.Dependency} must also be checked via

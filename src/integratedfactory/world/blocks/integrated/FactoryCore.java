@@ -104,7 +104,7 @@ public class FactoryCore extends Block{
         private transient int seenWidth = -1, seenHeight = -1;
         /**
          * Inclusive dependency rectangle from the last scan; invalid before the
-         * first scan. It is the +-16 candidate box, widened to the connected
+         * first scan. It is the +-maxSize candidate box, widened to the connected
          * fallback search's bounding box plus one ring when no candidate formed.
          */
         private transient int dependencyMinX, dependencyMinY, dependencyMaxX = -1, dependencyMaxY;

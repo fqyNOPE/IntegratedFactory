@@ -120,8 +120,10 @@ def criteria():
             checks=(
                 "structure.8x8.formed",
                 "structure.removed-cell.formed",
-                "structure.7x7.formed",
-                "structure.17x17.formed",
+                "structure.below-min.formed",
+                "structure.above-max.formed",
+                "structure.min-size.formed",
+                "structure.max-size.formed",
                 "structure.core-interior.formed",
                 "structure.interior-shell.formed",
                 "structure.second-core-stall.press-stalled",

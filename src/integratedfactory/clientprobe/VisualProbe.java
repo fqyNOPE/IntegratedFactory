@@ -75,8 +75,8 @@ import java.lang.reflect.Field;
  * It logs the two building centres as {@code [probe] GEOMETRY}, because the
  * runner compares the two frames pixel by pixel and has to place its regions.
  *
- * <p>A seventh structure is the dome scene of task #28: the largest structure
- * the spec allows, 16x16 with a two-tile shell band, a core inside the band, a
+ * <p>A seventh structure is the dome scene of task #28: a 16x16 structure with
+ * a two-tile shell band, a core inside the band, a
  * vanilla {@code multi-press} in its 12x12 interior and a {@code power-source}
  * against the core so the dome is drawn powered (the state of the
  * player-reported screenshot). The probe logs that structure's bounds as
@@ -91,7 +91,7 @@ public final class VisualProbe{
     private static final String SCREENSHOT_PROPERTY = "mod.probe.screenshot";
 
     private static final int MAP_WIDTH = 72, MAP_HEIGHT = 40;
-    /** Outer size of each structure; the spec allows 8..16 tiles. */
+    /** Outer size of each structure; the spec allows 6..26 tiles. */
     private static final int STRUCTURE_SIZE = 14;
     /** Lower-left tile of each structure, left to right. */
     private static final int[][] ORIGINS = {{2, 2}, {18, 2}, {34, 2}};
@@ -108,7 +108,7 @@ public final class VisualProbe{
     /** Lower-left tile of the structure that carries the power-node scene. */
     private static final int NODE_STRUCTURE_X = 24, NODE_STRUCTURE_Y = 26, NODE_STRUCTURE_SIZE = 8;
     /**
-     * The dome scene: the largest structure the spec allows (16x16, two-tile
+     * The dome scene: the 16x16 reference shape from task #28 (two-tile
      * shell band, core inside the band, one vanilla factory in the interior,
      * powered so the dome is drawn in its normal state). This is the shape of
      * the player-reported screenshot, and the pixel assertion in
@@ -392,7 +392,7 @@ public final class VisualProbe{
         place(tiles, FX_X, FX_Y, core);
         place(tiles, FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, smelter);
 
-        //the dome scene: the largest allowed structure (16x16), powered so its
+        //the dome scene: the 16x16 reference shape from task #28, powered so its
         //dome is drawn in the normal state the player reported, with one vanilla
         //factory in the interior so the top face has something under it
         for(int dx = 0; dx < DOME_SIZE; dx++){

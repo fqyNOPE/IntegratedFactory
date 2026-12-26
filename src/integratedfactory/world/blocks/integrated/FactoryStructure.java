@@ -12,7 +12,7 @@ import static mindustry.Vars.*;
  * it is formed.
  *
  * <p>The unit of judgement is the rectangle owned by one core, not the bounding
- * box of the connected mass of shells, ports and cores. A rectangle is 8 to 16
+ * box of the connected mass of shells, ports and cores. A rectangle is 6 to 26
  * tiles wide and high, its two-tile-thick band consists only of shells, ports
  * or cores, its interior contains no shell of either size and it covers exactly
  * one core, whose whole 2x2 footprint lies in the band. Adjacent rectangles may
@@ -26,7 +26,7 @@ import static mindustry.Vars.*;
  */
 public class FactoryStructure{
     /** Inclusive bounds of the structure's outer edge, in tiles. */
-    public static final int minSize = 8, maxSize = 16;
+    public static final int minSize = 6, maxSize = 26;
     /** Thickness of the shell band, in tiles. */
     public static final int thickness = 2;
 
@@ -300,7 +300,7 @@ public class FactoryStructure{
         }
     }
 
-    /** Evaluates every 8..16 rectangle overlapping {@code core} against the shared prefix tables. */
+    /** Evaluates every 6..26 rectangle overlapping {@code core} against the shared prefix tables. */
     private static void evaluateCandidates(Building core, Workspace workspace, Candidate out,
                                            int originX, int originY, int stride,
                                            int mapWidth, int mapHeight){
@@ -588,7 +588,7 @@ public class FactoryStructure{
      * component's already-computed bounding box. The connected frame mass keeps
      * the old out-of-range and detached-core reasons, and a missing tile inside
      * an otherwise valid-sized frame is still a frame gap. The dependency is
-     * the +-16 candidate box plus one ring around that whole component box:
+     * the +-maxSize candidate box plus one ring around that whole component box:
      * the BFS reads every visited frame part and all four neighbours of each
      * one, so a new frame part that could join the component is covered too.
      */
