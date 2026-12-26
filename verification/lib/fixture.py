@@ -47,6 +47,9 @@ Case-facing API (all coordinates are tile coordinates):
     Seed observable state for a case.
 ``config(x, y, name, kind="item")``
     Apply a content configuration to the building, as a player would.
+``boost(x, y, intensity=2.0, duration=60.0)``
+    Ask the game's real ``Building.applyBoost`` to overdrive one building, as a
+    projector would; returns the live ``timeScale`` before and after the call.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``save(name="verification")`` / ``load(name="verification")``
@@ -424,6 +427,10 @@ class Fixture:
     def content(self, name, kind="block"):
         """Resolves a content name; ``{"found": False}`` when nothing has that name."""
         return self.request("content", name=name, kind=kind)
+
+    def boost(self, x, y, intensity=2.0, duration=60.0):
+        """Calls the game's real ``Building.applyBoost`` on the building at (x, y)."""
+        return self.request("boost", x=x, y=y, intensity=intensity, duration=duration)
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""

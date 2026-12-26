@@ -28,7 +28,12 @@ import static mindustry.Vars.*;
  * network.
  *
  * <p>Every window here is counted in ticks of the core itself
- * ({@code FactoryCoreBuild.fxTick}), not in {@code Time.time}. The interval
+ * ({@code FactoryCoreBuild.fxTick}), not in {@code Time.time}, and it advances
+ * once per core {@code updateTile} regardless of the building's {@code timeScale}.
+ * A core or interior factory boosted through {@code applyBoost} therefore keeps
+ * exactly the same item window: the throttle must stay on this unscaled tick
+ * count and never be switched to {@code delta()} / {@code edelta()} or scaled by
+ * {@code timeScale}. The interval
  * must not be compared against {@code Time.time} directly: that clock is
  * scaled by {@code Time.delta}, and the delta provider is a runtime detail
  * (Arc's default is {@code min(graphics.getDeltaTime() * 60f, 3f)}, so it
@@ -49,14 +54,19 @@ import static mindustry.Vars.*;
  * off screenshot's counters stay put.
  */
 public final class TransferFx{
-    /** Ticks between two item effects of the same core, target and direction: 6 ticks = 0.1 s at 60 ticks per second. */
-    public static final long itemInterval = 6L;
+    /**
+     * Ticks between two item effects of the same core, target and direction:
+     * 8 ticks = 0.133 s at 60 ticks per second, 7.5 effects per second. #49
+     * lowered the frequency by 25% from the previous 6-tick window (10 effects
+     * per second): 8 is the only integer tick window that gives exactly 3/4.
+     */
+    public static final long itemInterval = 8L;
     /**
      * Ticks between two liquid effects of the same core, target and direction:
-     * 30 ticks = 0.5 s at 60 ticks per second, one fifth of the item rate. A
-     * liquid factory moves every tick, so the item window drew a stream at
-     * about ten effects per second and buried the blocks underneath; the
-     * liquid path keeps the same event, just five times sparser.
+     * 30 ticks = 0.5 s at 60 ticks per second, 3.75 times sparser than the
+     * item window. A liquid factory moves every tick, so the item window drew a
+     * stream that buried the blocks underneath; the liquid path keeps the same
+     * event, just much sparser.
      */
     public static final long liquidInterval = 30L;
     /**

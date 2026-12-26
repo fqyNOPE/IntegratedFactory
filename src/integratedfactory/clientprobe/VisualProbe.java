@@ -154,7 +154,7 @@ public final class VisualProbe{
     private static final int TICK_CONFIGURE = 160;
     private static final int TICK_SECOND_SCREENSHOT = 220;
     // the transfer scene after the filter screenshots: seed both directions just
-    // before the check, while both are still moving, let the 6-tick throttle
+    // before the check, while both are still moving, let the 8-tick throttle
     // emit a few effects, shoot the on frame, switch the game's effects setting
     // off, wait out every lifetime (the longest is the 90-tick ambient mote) and
     // shoot the off frame. The seed is close to the check on purpose: the idle

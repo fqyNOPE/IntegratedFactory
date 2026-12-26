@@ -174,8 +174,9 @@ public class FactoryCore extends Block{
          *
          * <p>Items and liquids keep separate logs on purpose: a mixed factory
          * (a press that eats items and water, or a smelter that turns items
-         * into a liquid output) moves an item every 6 ticks and a liquid every
-         * 30. Sharing one key per direction would let the item move keep
+         * into a liquid output) keeps moving items while its liquid moves, so
+         * the item effect window is 8 ticks and the liquid one 30. Sharing one
+         * key per direction would let the item move keep
          * refreshing {@code last}, so the liquid window would never elapse and
          * the liquid effect would be suppressed instead of merely rarer.
          */
@@ -188,7 +189,10 @@ public class FactoryCore extends Block{
          * so its unit depends on the delta provider (Arc's default multiplies
          * the frame time by 60, but a paused or hitched frame is not one tick);
          * the effect windows are specified in ticks, so they count the core's
-         * own ticks. Runtime only: not saved, not synced.
+         * own ticks. One {@code updateTile} adds one here whatever
+         * {@code timeScale} an overdrive boost gives this building, which is
+         * what keeps the item effect window independent of overdrive. Runtime
+         * only: not saved, not synced.
          */
         public long fxTick;
         public transient float satelliteAge;

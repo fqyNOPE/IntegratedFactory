@@ -33,8 +33,8 @@ import java.nio.charset.StandardCharsets;
  *
  * <p>Commands: {@code blocks}, {@code content}, {@code reset}, {@code place},
  * {@code canPlace}, {@code beginPlace}, {@code finishPlace}, {@code remove},
- * {@code tick}, {@code read}, {@code set}, {@code config}, {@code save},
- * {@code load}, {@code quit}.
+ * {@code tick}, {@code read}, {@code set}, {@code config}, {@code boost},
+ * {@code save}, {@code load}, {@code quit}.
  * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
  * is prefixed with {@code @@READY@@ }.
  */
@@ -209,6 +209,9 @@ public class HeadlessServer implements ApplicationListener{
             }
             case "config" -> {
                 return configure(request);
+            }
+            case "boost" -> {
+                return boost(request);
             }
             case "save" -> {
                 return save(request);
@@ -417,6 +420,32 @@ public class HeadlessServer implements ApplicationListener{
         Object value = BuildingState.configValue(request);
         build.configureAny(value);
         return Jval.newObject();
+    }
+
+    /**
+     * Applies the game's real overdrive entry point to one building, exactly as
+     * an overdrive projector would: {@link Building#applyBoost(float, float)}.
+     * The verification harness never writes the private time fields itself; it
+     * only asks for a boost and reports the live scale the game then exposes.
+     */
+    static Jval boost(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Building build = tile.build;
+        if(build == null){
+            throw new IllegalArgumentException("no building at (" + tile.x + "," + tile.y + ")");
+        }
+        float intensity = request.get("intensity") == null ? 2f : request.get("intensity").asFloat();
+        float duration = request.get("duration") == null ? 60f : request.get("duration").asFloat();
+        float before = build.timeScale();
+        build.applyBoost(intensity, duration);
+
+        Jval response = Jval.newObject();
+        response.put("block", build.block.name);
+        response.put("intensity", intensity);
+        response.put("duration", duration);
+        response.put("timeScaleBefore", before);
+        response.put("timeScale", build.timeScale());
+        return response;
     }
 
     /** Resolves a content name without throwing, so a case can assert a lookup is null. */
