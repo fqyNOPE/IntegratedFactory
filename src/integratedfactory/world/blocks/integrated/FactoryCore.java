@@ -6,6 +6,7 @@ import arc.graphics.g2d.Fill;
 import arc.scene.ui.layout.Table;
 import arc.struct.*;
 import arc.util.io.Reads;
+import mindustry.game.Team;
 import mindustry.gen.Building;
 import mindustry.graphics.Layer;
 import mindustry.graphics.Pal;
@@ -13,6 +14,7 @@ import mindustry.type.*;
 import mindustry.ui.Bar;
 import mindustry.world.Block;
 import mindustry.world.Tile;
+import mindustry.world.blocks.ConstructBlock;
 import mindustry.world.blocks.production.GenericCrafter;
 
 import static mindustry.Vars.*;
@@ -27,6 +29,8 @@ import static mindustry.Vars.*;
  * {@code integratedfactory.content.Fx}.
  */
 public class FactoryCore extends Block{
+    /** Most cores allowed on one map, across every team. */
+    public static final int maxPerMap = 8;
     /** Timer slot for the core's item transfer, one move per {@link FactoryItemRouter#ticksPerItem}. */
     public final int timerItemTransfer = timers++;
 
@@ -55,6 +59,30 @@ public class FactoryCore extends Block{
         hasPower = true;
         consumesPower = false;
         outputsPower = true;
+    }
+
+    @Override
+    public boolean canPlaceOn(Tile tile, Team team, int rotation){
+        int cores = 0;
+        //Read the live world so removals, loads and map switches need no counter.
+        //Pending core constructions reserve their slot too: a batch is accepted
+        //up to eight in total, and completing it can never create a ninth core.
+        for(Tile current : world.tiles){
+            Building build = current.build;
+            if(build == null || build.tile != current) continue;
+            if(build.block instanceof FactoryCore){
+                if(++cores >= maxPerMap) return false;
+            }else if(build instanceof ConstructBlock.ConstructBuild construction
+                && construction.current instanceof FactoryCore
+                && (construction.wasConstructing || construction.previous != construction.current
+                    || construction.progress < 1f)){
+                //The saved current/previous/progress fields also identify a pending
+                //construction after a reload; a deconstruction has previous == current
+                //and progress 1, so starting a break releases the slot at once.
+                if(++cores >= maxPerMap) return false;
+            }
+        }
+        return true;
     }
 
     @Override

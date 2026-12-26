@@ -20,9 +20,20 @@ Case-facing API (all coordinates are tile coordinates):
 ``reset(width, height)``
     Replace the world with a blank map of that size.
 ``place(x, y, block, team="sharded", rotation=0)``
-    Place a block. ``(x, y)`` is the tile passed to ``Tile.setBlock``; for
+    Write a block directly with ``Tile.setBlock``. ``(x, y)`` is the tile passed
+    to ``Tile.setBlock``; for
     multi-tile blocks that makes it the anchor the game itself uses (for a 2x2
-    block the lower-left tile).
+    block the lower-left tile). This is raw fixture setup and deliberately does
+    not run placement validation; use ``can_place`` / ``begin_place`` to test
+    normal player placement.
+``can_place(x, y, block, team="sharded", rotation=0)``
+    Ask the game's public ``Build.validPlace`` validation without changing tiles.
+``begin_place(x, y, block, team="sharded", rotation=0, finish=False)``
+    Start a normal placement through ``Build.beginPlace`` (which validates and
+    creates the real ConstructBlock). With ``finish=True``, complete it through
+    the vanilla ConstructBlock completion method; otherwise leave it pending.
+``finish_place(x, y, block, team="sharded")``
+    Complete one construction that ``begin_place`` already started.
 ``remove(x, y)``
     Remove whatever occupies that tile, including a whole multiblock.
 ``tick(count)``
@@ -362,8 +373,20 @@ class Fixture:
         return self.request("reset", width=width, height=height)
 
     def place(self, x, y, block, team="sharded", rotation=0):
-        """Places ``block`` with ``(x, y)`` as the anchor tile used by the game."""
+        """Writes ``block`` directly with ``Tile.setBlock``, bypassing placement validation."""
         return self.request("place", x=x, y=y, block=block, team=team, rotation=rotation)
+
+    def can_place(self, x, y, block, team="sharded", rotation=0):
+        """Calls the game's public ``Build.validPlace`` validation; changes nothing."""
+        return self.request("canPlace", x=x, y=y, block=block, team=team, rotation=rotation)["valid"]
+
+    def begin_place(self, x, y, block, team="sharded", rotation=0, finish=False):
+        """Starts normal placement through ``Build.beginPlace``; optionally completes it."""
+        return self.request("beginPlace", x=x, y=y, block=block, team=team, rotation=rotation, finish=finish)
+
+    def finish_place(self, x, y, block, team="sharded"):
+        """Completes a pending normal construction started by ``begin_place``."""
+        return self.request("finishPlace", x=x, y=y, block=block, team=team)
 
     def remove(self, x, y):
         """Removes the building on that tile, including a whole multiblock."""

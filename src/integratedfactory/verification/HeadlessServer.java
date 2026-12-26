@@ -17,6 +17,7 @@ import mindustry.mod.*;
 import mindustry.net.*;
 import mindustry.ui.*;
 import mindustry.world.*;
+import mindustry.world.blocks.ConstructBlock;
 
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -31,8 +32,9 @@ import java.nio.charset.StandardCharsets;
  * every case of one fixture run, so cases do not start their own game process.
  *
  * <p>Commands: {@code blocks}, {@code content}, {@code reset}, {@code place},
- * {@code remove}, {@code tick}, {@code read}, {@code set}, {@code config},
- * {@code save}, {@code load}, {@code quit}.
+ * {@code canPlace}, {@code beginPlace}, {@code finishPlace}, {@code remove},
+ * {@code tick}, {@code read}, {@code set}, {@code config}, {@code save},
+ * {@code load}, {@code quit}.
  * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
  * is prefixed with {@code @@READY@@ }.
  */
@@ -184,6 +186,15 @@ public class HeadlessServer implements ApplicationListener{
             case "place" -> {
                 return place(request);
             }
+            case "canPlace" -> {
+                return canPlace(request);
+            }
+            case "beginPlace" -> {
+                return beginPlace(request);
+            }
+            case "finishPlace" -> {
+                return finishPlace(request);
+            }
             case "remove" -> {
                 return remove(request);
             }
@@ -260,6 +271,88 @@ public class HeadlessServer implements ApplicationListener{
             response.put("centerY", tile.build.tile.y);
         }
         return response;
+    }
+
+    /** Reads the same public placement validation a player, builder or schematic plan uses. */
+    static Jval canPlace(JsonValue request){
+        Block block = requiredBlock(request);
+        Team team = team(request.getString("team", "sharded"));
+        int x = request.getInt("x", -1);
+        int y = request.getInt("y", -1);
+        int rotation = request.getInt("rotation", 0);
+        boolean valid = Build.validPlace(block, team, x, y, rotation);
+
+        Jval response = Jval.newObject();
+        response.put("valid", valid);
+        response.put("block", block.name);
+        response.put("team", team.name);
+        return response;
+    }
+
+    /**
+     * Starts a normal placement through {@link Build#beginPlace}, which runs
+     * {@link Build#validPlace} and creates the real ConstructBlock. With
+     * {@code finish} set, completes that already-started construction through
+     * the vanilla ConstructBlock completion method.
+     */
+    static Jval beginPlace(JsonValue request){
+        Block block = requiredBlock(request);
+        Team team = team(request.getString("team", "sharded"));
+        int x = request.getInt("x", -1);
+        int y = request.getInt("y", -1);
+        int rotation = request.getInt("rotation", 0);
+        Tile tile = tile(x, y);
+        Build.beginPlace(null, block, team, x, y, rotation, null);
+        boolean started = tile.build instanceof ConstructBlock.ConstructBuild build && build.current == block;
+        boolean finish = request.get("finish") != null && request.get("finish").asBoolean();
+
+        Jval response = placementResult(tile, block, team);
+        response.put("started", started);
+        if(started && finish){
+            response.put("finished", finishPlace(tile, block));
+        }
+        return response;
+    }
+
+    /** Completes a pending ConstructBlock the game already accepted, as its builder would on progress reaching 1. */
+    static Jval finishPlace(JsonValue request){
+        Block block = requiredBlock(request);
+        Team team = team(request.getString("team", "sharded"));
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        boolean finished = finishPlace(tile, block);
+
+        Jval response = placementResult(tile, block, team);
+        response.put("finished", finished);
+        return response;
+    }
+
+    static boolean finishPlace(Tile tile, Block block){
+        if(!(tile.build instanceof ConstructBlock.ConstructBuild build)
+            || build.current != block
+            || !(build.wasConstructing || build.previous != build.current || build.progress < 1f)) return false;
+        int rotation = tile.build.rotation;
+        Team team = tile.team();
+        ConstructBlock.constructFinish(tile, block, null, (byte)rotation, team, null);
+        if(tile.build == null || tile.build.block != block) return false;
+        tile.build.placed();
+        return true;
+    }
+
+    static Jval placementResult(Tile tile, Block block, Team team){
+        Jval response = Jval.newObject();
+        response.put("block", block.name);
+        response.put("team", team.name);
+        response.put("tileBlock", tile.block().name);
+        response.put("hasBuilding", tile.build != null);
+        return response;
+    }
+
+    static Block requiredBlock(JsonValue request){
+        String name = request.getString("block", null);
+        if(name == null) throw new IllegalArgumentException("placement needs a block name");
+        Block block = Vars.content.block(name);
+        if(block == null) throw new IllegalArgumentException("unknown block: " + name);
+        return block;
     }
 
     static Jval remove(JsonValue request){

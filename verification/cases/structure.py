@@ -1652,3 +1652,305 @@ def test_invalidation_large_core_left_footprint(fx):
         check(f"structure.footprint.left-core.{label}-formed", state["formed"], False)
         check(f"structure.footprint.left-core.{label}-reason", state["failReason"], SIZE_OUT_OF_RANGE)
         check(f"structure.footprint.left-core.{label}-bounds", bounds(state), (12, 30, 30, 2))
+
+
+# ---------------------------------------------------------------------------
+# Per-map FactoryCore limit (task #47)
+#
+# Raw fx.place above is deliberately direct Tile.setBlock setup for the older
+# structure cases; it does not represent a player placement. The cases below
+# use Build.validPlace and Build.beginPlace (then the real ConstructBlock
+# completion) so the same validation the game runs decides every accepted or
+# rejected placement.
+# ---------------------------------------------------------------------------
+
+CORE_LIMIT = 8
+
+
+def cores_at(fx, anchors):
+    """Anchors on this map that currently hold an actual FactoryCore building."""
+    present = []
+    for x, y in anchors:
+        raw = fx.read(x, y)
+        if raw["block"] == CORE and raw["hasBuilding"]:
+            present.append((x, y))
+    return present
+
+
+def normal_place_core(fx, anchor, team="sharded", finish=True):
+    """Returns Build.validPlace and the actual Build.beginPlace result for a core."""
+    valid = fx.can_place(anchor[0], anchor[1], CORE, team=team)
+    result = fx.begin_place(anchor[0], anchor[1], CORE, team=team, finish=finish)
+    return valid, result
+
+
+def place_frame_except_core(fx, x, y, width, height, anchor, size=2):
+    """Raw frame setup that leaves the core footprint empty for normal placement."""
+    for cx, cy in frame_cells(x, y, width, height):
+        if anchor[0] <= cx < anchor[0] + size and anchor[1] <= cy < anchor[1] + size:
+            continue
+        fx.place(cx, cy, SHELL)
+
+
+def test_core_limit_first_eight_then_reject(fx):
+    """Eight normal placements succeed and keep their state; a ninth is not placed."""
+    fx.reset(96, 64)
+    place_frame_except_core(fx, 4, 4, 8, 8, (4, 7))
+    anchors = [(4, 7)] + [(20 + 4 * i, 8) for i in range(CORE_LIMIT - 1)]
+
+    for index, anchor in enumerate(anchors):
+        valid, result = normal_place_core(fx, anchor)
+        check(f"core-limit.sequence.{index}.valid", valid, True)
+        check(f"core-limit.sequence.{index}.started", result["started"], True)
+        check(f"core-limit.sequence.{index}.finished", result.get("finished"), True)
+        check(f"core-limit.sequence.{index}.tile-block", fx.read(*anchor)["block"], CORE)
+        check(f"core-limit.sequence.{index}.actual-count", len(cores_at(fx, anchors)), index + 1)
+
+    fx.tick(2)
+    first = anchors[0]
+    check("core-limit.sequence.first-formed", core_state(fx, first)["formed"], True)
+    check("core-limit.sequence.first-bounds", bounds(core_state(fx, first)), (4, 4, 8, 8))
+    fx.set(first[0], first[1], items={"copper": 50}, liquids={"water": 120})
+
+    states_before = {anchor: core_state(fx, anchor) for anchor in anchors}
+    first_before = fx.building(first[0], first[1])
+    for anchor in anchors[1:]:
+        check(f"core-limit.sequence.unformed.{anchor[0]}-{anchor[1]}.formed",
+              states_before[anchor]["formed"], False)
+        check(f"core-limit.sequence.unformed.{anchor[0]}-{anchor[1]}.reason",
+              states_before[anchor]["failReason"], CORE_OFF_FRAME)
+
+    extra = (60, 8)
+    valid, result = normal_place_core(fx, extra)
+    check("core-limit.sequence.ninth-valid", valid, False)
+    check("core-limit.sequence.ninth-started", result["started"], False)
+    check("core-limit.sequence.ninth-not-finished", result.get("finished", False), False)
+    check("core-limit.sequence.ninth-tile-air", fx.read(*extra)["block"], "air")
+    check("core-limit.sequence.count-after-reject", len(cores_at(fx, anchors)), CORE_LIMIT)
+    check("core-limit.sequence.extra-not-core", len(cores_at(fx, [extra])), 0)
+    for anchor in anchors:
+        check(f"core-limit.sequence.kept.{anchor[0]}-{anchor[1]}", fx.read(*anchor)["block"], CORE)
+        check(f"core-limit.sequence.state.{anchor[0]}-{anchor[1]}", core_state(fx, anchor), states_before[anchor])
+    first_after = fx.building(first[0], first[1])
+    check("core-limit.sequence.first-items-kept", first_after["items"], first_before["items"])
+    check("core-limit.sequence.first-liquids-kept", first_after["liquids"], first_before["liquids"])
+
+    # The limit belongs to FactoryCore only: other blocks can still be placed
+    # normally while the map already has eight cores.
+    wall = (70, 10)
+    check("core-limit.sequence.non-core-wall-valid", fx.can_place(*wall, "copper-wall"), True)
+    wall_result = fx.begin_place(*wall, "copper-wall", finish=True)
+    check("core-limit.sequence.non-core-wall-started", wall_result["started"], True)
+    check("core-limit.sequence.non-core-wall-finished", wall_result.get("finished"), True)
+    check("core-limit.sequence.non-core-wall-block", fx.read(*wall)["block"], "copper-wall")
+    shell = (74, 10)
+    check("core-limit.sequence.non-core-shell-valid", fx.can_place(*shell, SHELL), True)
+    shell_result = fx.begin_place(*shell, SHELL, finish=True)
+    check("core-limit.sequence.non-core-shell-started", shell_result["started"], True)
+    check("core-limit.sequence.non-core-shell-finished", shell_result.get("finished"), True)
+    check("core-limit.sequence.non-core-shell-block", fx.read(*shell)["block"], SHELL)
+    check("core-limit.sequence.non-core-keeps-count", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+
+def test_core_limit_remove_frees_slot(fx):
+    """Removing actual cores frees slots immediately, at the same or a new position."""
+    fx.reset(96, 64)
+    anchors = [(8 + 4 * i, 8) for i in range(CORE_LIMIT)]
+    for index, anchor in enumerate(anchors):
+        valid, result = normal_place_core(fx, anchor)
+        check(f"core-limit.remove.fill.{index}.valid", valid, True)
+        check(f"core-limit.remove.fill.{index}.finished", result.get("finished"), True)
+    check("core-limit.remove.at-limit", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+    removed = anchors[3]
+    fx.remove(*removed)
+    fx.tick(1)
+    check("core-limit.remove.first-removed", fx.read(*removed)["block"], "air")
+    check("core-limit.remove.count-after-remove", len(cores_at(fx, anchors)), CORE_LIMIT - 1)
+    valid, result = normal_place_core(fx, removed)
+    check("core-limit.remove.same-position-valid", valid, True)
+    check("core-limit.remove.same-position-started", result["started"], True)
+    check("core-limit.remove.same-position-finished", result.get("finished"), True)
+    check("core-limit.remove.restored-count", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+    extra = (60, 8)
+    valid, result = normal_place_core(fx, extra)
+    check("core-limit.remove.restored-ninth-valid", valid, False)
+    check("core-limit.remove.restored-ninth-started", result["started"], False)
+    check("core-limit.remove.restored-ninth-count", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+    other = anchors[0]
+    fx.remove(*other)
+    fx.tick(1)
+    check("core-limit.remove.second-removed", fx.read(*other)["block"], "air")
+    check("core-limit.remove.count-after-second-remove", len(cores_at(fx, anchors)), CORE_LIMIT - 1)
+    replacement = (64, 12)
+    valid, result = normal_place_core(fx, replacement)
+    check("core-limit.remove.new-position-valid", valid, True)
+    check("core-limit.remove.new-position-finished", result.get("finished"), True)
+    check("core-limit.remove.new-position-count", len(cores_at(fx, anchors + [replacement])), CORE_LIMIT)
+    check("core-limit.remove.new-position-ninth-valid", fx.can_place(*extra, CORE), False)
+
+
+def test_core_limit_cross_team_unformed_and_footprint(fx):
+    """All teams share one limit; unformed cores count once per 2x2 building."""
+    fx.reset(112, 64)
+    anchors = [(16 + 4 * i, 10) for i in range(CORE_LIMIT)]
+    teams = ("sharded", "blue")
+    for index, anchor in enumerate(anchors):
+        team = teams[index % len(teams)]
+        valid, result = normal_place_core(fx, anchor, team=team)
+        check(f"core-limit.teams.{index}.valid", valid, True)
+        check(f"core-limit.teams.{index}.started", result["started"], True)
+        check(f"core-limit.teams.{index}.finished", result.get("finished"), True)
+        check(f"core-limit.teams.{index}.team", result["team"], team)
+        for dx, dy in ((0, 0), (1, 0), (0, 1), (1, 1)):
+            raw = fx.read(anchor[0] + dx, anchor[1] + dy)
+            check(f"core-limit.teams.{index}.footprint-{dx}-{dy}-block", raw["block"], CORE)
+            check(f"core-limit.teams.{index}.footprint-{dx}-{dy}-same-building",
+                  (raw["centerX"], raw["centerY"]), anchor)
+        check(f"core-limit.teams.{index}.count", len(cores_at(fx, anchors)), index + 1)
+
+    fx.tick(2)
+    for index, anchor in enumerate(anchors):
+        state = core_state(fx, anchor)
+        check(f"core-limit.teams.{index}.unformed", state["formed"], False)
+        check(f"core-limit.teams.{index}.unformed-reason", state["failReason"], CORE_OFF_FRAME)
+
+    for team, extra in (("sharded", (70, 10)), ("blue", (76, 10))):
+        valid = fx.can_place(extra[0], extra[1], CORE, team=team)
+        result = fx.begin_place(extra[0], extra[1], CORE, team=team, finish=True)
+        check(f"core-limit.teams.ninth.{team}.valid", valid, False)
+        check(f"core-limit.teams.ninth.{team}.started", result["started"], False)
+        check(f"core-limit.teams.ninth.{team}.tile-air", fx.read(*extra)["block"], "air")
+    check("core-limit.teams.total", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+
+def test_core_limit_batch_reservations(fx):
+    """A batch can start at most eight constructions; completing all leaves eight actual cores."""
+    fx.reset(128, 64)
+    anchors = [(8 + 6 * i, 10) for i in range(CORE_LIMIT + 2)]
+    pending = []
+    for index, anchor in enumerate(anchors):
+        valid, result = normal_place_core(fx, anchor, finish=False)
+        if index < CORE_LIMIT:
+            check(f"core-limit.batch.{index}.valid", valid, True)
+            check(f"core-limit.batch.{index}.started", result["started"], True)
+            raw = fx.read(*anchor)
+            check(f"core-limit.batch.{index}.pending-building", raw["hasBuilding"], True)
+            check(f"core-limit.batch.{index}.not-an-actual-core", raw["block"] != CORE, True)
+            pending.append(anchor)
+        else:
+            check(f"core-limit.batch.{index}.over-limit-valid", valid, False)
+            check(f"core-limit.batch.{index}.over-limit-started", result["started"], False)
+            check(f"core-limit.batch.{index}.over-limit-air", fx.read(*anchor)["block"], "air")
+
+    check("core-limit.batch.no-actual-core-yet", len(cores_at(fx, anchors)), 0)
+    check("core-limit.batch.reservations-full", len(pending), CORE_LIMIT)
+    blocked = (96, 12)
+    check("core-limit.batch.reservation-blocks-next", fx.can_place(*blocked, CORE), False)
+    blocked_result = fx.begin_place(*blocked, CORE, finish=True)
+    check("core-limit.batch.reservation-blocks-start", blocked_result["started"], False)
+
+    # The reservations are read from the live ConstructBlocks, not an extra
+    # saved counter. The game's own save fields must still identify them after
+    # a map switch and reload.
+    fx.save("core-limit-batch")
+    fx.reset(48, 48)
+    check("core-limit.batch.saved-map-reset-valid", fx.can_place(12, 12, CORE), True)
+    fx.load("core-limit-batch")
+    for index, anchor in enumerate(pending):
+        raw = fx.read(*anchor)
+        check(f"core-limit.batch.reload.{index}.still-pending", raw["hasBuilding"], True)
+        check(f"core-limit.batch.reload.{index}.not-an-actual-core", raw["block"] != CORE, True)
+    check("core-limit.batch.reload-reservation-blocks-next", fx.can_place(*blocked, CORE), False)
+
+    for index, anchor in enumerate(pending):
+        result = fx.finish_place(*anchor, CORE)
+        check(f"core-limit.batch.{index}.finish", result.get("finished"), True)
+        check(f"core-limit.batch.{index}.actual-core", fx.read(*anchor)["block"], CORE)
+    check("core-limit.batch.final-actual-count", len(cores_at(fx, anchors)), CORE_LIMIT)
+    check("core-limit.batch.after-finish-valid", fx.can_place(*blocked, CORE), False)
+    blocked_result = fx.begin_place(*blocked, CORE, finish=True)
+    check("core-limit.batch.after-finish-started", blocked_result["started"], False)
+    check("core-limit.batch.final-count", len(cores_at(fx, anchors)), CORE_LIMIT)
+
+
+def test_core_limit_legacy_over_limit_and_reload(fx):
+    """Raw/legacy maps keep all cores above eight; reload reflects the actual map, not a counter."""
+    fx.reset(112, 64)
+    place_frame(fx, 4, 4, 8, 8)
+    formed = (4, 7)
+    anchors = [formed] + [(16 + 4 * i, 8) for i in range(8)]
+    for anchor in anchors:
+        fx.place(anchor[0], anchor[1], CORE)
+    fx.tick(2)
+    check("core-limit.legacy.initial-count", len(cores_at(fx, anchors)), 9)
+    check("core-limit.legacy.initial-formed", core_state(fx, formed)["formed"], True)
+    check("core-limit.legacy.initial-bounds", bounds(core_state(fx, formed)), (4, 4, 8, 8))
+    fx.set(formed[0], formed[1], items={"copper": 42}, liquids={"water": 80})
+    formed_before = fx.building(formed[0], formed[1])
+
+    extra = (60, 12)
+    valid, result = normal_place_core(fx, extra)
+    check("core-limit.legacy.tenth-valid", valid, False)
+    check("core-limit.legacy.tenth-started", result["started"], False)
+    check("core-limit.legacy.after-reject-count", len(cores_at(fx, anchors)), 9)
+
+    fx.save("core-limit-legacy")
+    fx.reset(48, 48)
+    fresh = (12, 12)
+    check("core-limit.legacy.fresh-map-valid", fx.can_place(*fresh, CORE), True)
+    fresh_result = fx.begin_place(*fresh, CORE, finish=True)
+    check("core-limit.legacy.fresh-map-finished", fresh_result.get("finished"), True)
+    check("core-limit.legacy.fresh-map-count", len(cores_at(fx, [fresh])), 1)
+    check("core-limit.legacy.fresh-map-does-not-see-old-core", len(cores_at(fx, [anchors[0]])), 0)
+
+    fx.load("core-limit-legacy")
+    fx.tick(2)
+    check("core-limit.legacy.reload-keeps-nine", len(cores_at(fx, anchors)), 9)
+    check("core-limit.legacy.reload-formed", core_state(fx, formed)["formed"], True)
+    check("core-limit.legacy.reload-bounds", bounds(core_state(fx, formed)), (4, 4, 8, 8))
+    formed_after = fx.building(formed[0], formed[1])
+    check("core-limit.legacy.reload-items-kept", formed_after["items"], formed_before["items"])
+    check("core-limit.legacy.reload-liquids-kept", formed_after["liquids"], formed_before["liquids"])
+    valid, result = normal_place_core(fx, extra)
+    check("core-limit.legacy.reload-tenth-valid", valid, False)
+    check("core-limit.legacy.reload-tenth-started", result["started"], False)
+    check("core-limit.legacy.reload-tenth-count", len(cores_at(fx, anchors)), 9)
+
+    for anchor in (anchors[1], anchors[2]):
+        fx.remove(*anchor)
+    fx.tick(1)
+    check("core-limit.legacy.after-two-removed", len(cores_at(fx, anchors)), 7)
+    valid, result = normal_place_core(fx, extra)
+    check("core-limit.legacy.seventh-slot-valid", valid, True)
+    check("core-limit.legacy.seventh-slot-finished", result.get("finished"), True)
+    check("core-limit.legacy.seventh-slot-count", len(cores_at(fx, anchors + [extra])), CORE_LIMIT)
+    check("core-limit.legacy.after-refill-ninth-valid", fx.can_place(64, 16, CORE), False)
+    check("core-limit.legacy.formed-core-survived", core_state(fx, formed)["formed"], True)
+
+
+def test_core_limit_reset_counts_only_current_map(fx):
+    """Resetting onto another blank map starts from zero actual cores."""
+    fx.reset(80, 64)
+    old_anchors = [(8 + 4 * i, 8) for i in range(CORE_LIMIT)]
+    for index, anchor in enumerate(old_anchors):
+        valid, result = normal_place_core(fx, anchor)
+        check(f"core-limit.reset.fill.{index}.valid", valid, True)
+        check(f"core-limit.reset.fill.{index}.finished", result.get("finished"), True)
+    check("core-limit.reset.old-map-full", len(cores_at(fx, old_anchors)), CORE_LIMIT)
+    check("core-limit.reset.old-map-ninth-rejected", fx.can_place(60, 8, CORE), False)
+
+    fx.reset(48, 48)
+    check("core-limit.reset.old-buildings-gone", len(cores_at(fx, old_anchors[:1])), 0)
+    for index in range(2):
+        anchor = (8 + 4 * index, 8)
+        valid, result = normal_place_core(fx, anchor)
+        check(f"core-limit.reset.new-map.{index}.valid", valid, True)
+        check(f"core-limit.reset.new-map.{index}.finished", result.get("finished"), True)
+    check("core-limit.reset.new-map-count", len(cores_at(fx, [(8, 8), (12, 8)])), 2)
+
+    fx.reset(64, 32)
+    check("core-limit.reset.second-switch-old-gone", len(cores_at(fx, [(8, 8), (12, 8)])), 0)
+    check("core-limit.reset.second-switch-valid", fx.can_place(16, 8, CORE), True)
