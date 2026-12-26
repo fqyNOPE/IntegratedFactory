@@ -14,36 +14,43 @@ import static mindustry.Vars.*;
  *
  * <p>The core is the single cache of the structure: it moves items between the
  * ports and the factories of the structure it scanned, and the ports only ever
- * forward what the core hands them. These rules are applied here and nowhere
- * else:
+ * forward what the core hands them. There is no fixed per-tick amount: every
+ * move is as large as the live source stock, target room, acceptance and filter
+ * allow, and a blocked kind never stops the others.
  *
  * <ul>
- * <li>{@link #depositInputs(FactoryCore.FactoryCoreBuild)} moves one item of
- * every kind held by an item input port of the rectangle (frame or interior)
- * into the core cache, but only while the live core stock of that kind is below
- * {@code itemCapacity / 2 - 1} (below 49 of 100). One move therefore reaches at
- * most 49, strictly below the output threshold of 50. A kind at or above that
- * input ceiling stays in the port and does not stop the other kinds or ports,
- * and the stock is read again before every move: an item that nobody wants is
- * never dropped. Factory collection does not use this ceiling.</li>
- * <li>{@link #feedFactories(FactoryCore.FactoryCoreBuild)} moves one item of
- * every kind in the core cache to each interior factory that consumes it and
- * still accepts it. An item no factory wants waits in the core.</li>
+ * <li>{@link #depositInputs(FactoryCore.FactoryCoreBuild)} moves every kind
+ * held by an item input port of the rectangle (frame or interior) into the core
+ * cache, but only up to the live input ceiling of {@code itemCapacity / 2 - 1}
+ * (49 of 100). One deposit fills whatever room is left below 49, so an empty
+ * core can take a full 20-item port at once and a core at 48 takes only one,
+ * never reaching the 50 output gate. A kind at or above that ceiling stays in
+ * the port and does not stop the other kinds or ports. Factory collection does
+ * not use this ceiling.</li>
+ * <li>{@link #feedFactories(FactoryCore.FactoryCoreBuild)} hands each kind in
+ * the core cache to every interior factory that consumes it and still accepts
+ * it. The available stock is split into equal shares between the targets; the
+ * integer remainder goes to the first targets in fixed tile order, and a share
+ * a target cannot take goes to the others that still have room. A factory that
+ * is full or refuses is not a target, and one tick fills every room when the
+ * core has enough.</li>
  * <li>{@link #collectOutputs(FactoryCore.FactoryCoreBuild)} reads the
  * {@code outputItems} (or the single {@code outputItem}) of every
  * {@link GenericCrafter} and the weighted {@code results} of every
  * {@link Separator} in the interior and moves what that factory holds into the
- * core cache, one item per output kind per tick. When that kind is full the
- * item stays in the factory.</li>
- * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves one item of
- * every held kind per output port per tick out of the core cache, but only
- * while the live core stock of that kind is at least half of the core's
- * per-kind capacity ({@code itemCapacity / 2}, 50). A port whose filter names
- * the item wins, an unfiltered port takes every item next. The check is made
- * afresh before each move: one move from exactly 50 leaves 49, so no later
- * port of the same tick can take that kind. An item no port accepts, or one
- * below the threshold, stays in the core, which is what makes the filtered
- * ports a whitelist instead of a sink.</li>
+ * core cache, up to the core's remaining per-kind room. A multi-tile factory is
+ * visited once per building; when the cache is full for that kind the item
+ * stays in the factory.</li>
+ * <li>{@link #routeOutputs(FactoryCore.FactoryCoreBuild)} moves each held kind
+ * out of the core cache into the output ports while the live core stock of that
+ * kind is at least half of the core's per-kind capacity ({@code itemCapacity /
+ * 2}, 50). One delivery is as large as that port's remaining per-kind room.
+ * A port whose filter names the item wins, an unfiltered port takes every item
+ * next. The check is made afresh before each port: from exactly 50 an empty
+ * port takes its 20 and leaves the core at 30, so no later port of the same
+ * tick can take that kind. An item no port accepts, or one below the threshold,
+ * stays in the core, which is what makes the filtered ports a whitelist instead
+ * of a sink.</li>
  * <li>Nothing here pushes items out of the structure. An item output port does
  * that itself, in its own {@code updateTile()}.</li>
  * </ul>
@@ -59,72 +66,108 @@ import static mindustry.Vars.*;
  * rescan or a rebuild.
  */
 public class FactoryItemRouter{
-    /**
-     * Ticks between two moves through one port. The spec asks for 60 items per
-     * second per port, so at 60 ticks per second one item moves every tick; the
-     * ports use the same interval for pushing items out.
-     */
-    public static final float ticksPerItem = 1f;
-
     private FactoryItemRouter(){
     }
 
     /**
-     * Moves at most one item of every held kind per input port into the core
-     * cache, and only while the live core stock of that kind is less than
-     * {@code itemCapacity / 2 - 1}. With the core's 100-item capacity that means
-     * below 49: a move can raise the core to 49 at most, one below the unchanged
-     * 50 output threshold, so input alone never reaches the output gate. Each
-     * kind is checked afresh before its move, so a blocked kind does not stop
-     * the others and two ports cannot both fill the last slot. The item stays
-     * in the port until the core is low enough again.
+     * Moves every held kind from each same-team item input port into the core
+     * cache, filling the live room below {@code itemCapacity / 2 - 1}. With the
+     * core's 100-item capacity that ceiling is 49: input alone can never reach
+     * the 50 output gate. Each kind is checked afresh before its move, so a
+     * blocked kind does not stop the others and two ports cannot both fill the
+     * last slot. The item stays in the port until the core is low enough again.
      */
     public static void depositInputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
+        int ceiling = core.block.itemCapacity / 2 - 1;
         for(int i = 0; i < core.itemInputs.size; i++){
             ItemInputPort.ItemInputPortBuild port = core.itemInputs.get(i);
             if(port.team != core.team) continue;
 
             for(Item item : content.items()){
-                if(port.items.get(item) <= 0) continue;
-                //one move from 48 reaches 49, still strictly below the 50 output gate
-                if(core.items.get(item) >= core.block.itemCapacity / 2 - 1) continue;
+                int stock = port.items.get(item);
+                if(stock <= 0) continue;
+                //the room below 49: one deposit fills it and a core at 48 accepts only one
+                int room = ceiling - core.items.get(item);
+                if(room <= 0) continue;
 
-                port.removeStack(item, 1);
-                core.items.add(item, 1);
+                int flow = Math.min(stock, room);
+                port.removeStack(item, flow);
+                core.items.add(item, flow);
             }
         }
     }
 
     /**
-     * Moves at most one item of every kind from the core cache to each interior
-     * factory that consumes it and still accepts it, once per building.
+     * Hands each kind from the core cache to every interior factory that consumes
+     * and accepts it, splitting a short stock evenly. When the cache holds enough,
+     * one tick fills every factory's room; otherwise each target gets an equal
+     * share, the integer remainder goes to the first targets in fixed tile order,
+     * and a share a target cannot take is passed to the others.
      */
     public static void feedFactories(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
         Seq<Building> factories = core.routingInterior;
-        for(int i = 0; i < factories.size; i++){
-            Building factory = factories.get(i);
-            if(factory.team != core.team || factory.items == null) continue;
+        int count = factories.size;
+        if(count == 0) return;
+        int[] rooms = new int[count];
 
-            //one move per kind per factory: a kind the factory took must not
-            //starve the kinds behind it
-            for(Item item : content.items()){
-                if(core.items.get(item) <= 0) continue;
+        for(Item item : content.items()){
+            int stock = core.items.get(item);
+            if(stock <= 0) continue;
+
+            int active = 0;
+            for(int i = 0; i < count; i++){
+                Building factory = factories.get(i);
+                rooms[i] = 0;
+                if(factory.team != core.team || factory.items == null) continue;
                 if(!factory.block.consumesItem(item) || !factory.acceptItem(core, item)) continue;
+                int room = factory.block.itemCapacity - factory.items.get(item);
+                if(room <= 0) continue;
+                rooms[i] = room;
+                active++;
+            }
 
-                core.items.remove(item, 1);
-                factory.handleItem(core, item);
-                //visual only: the move above already happened, the effect cannot
-                //change it and is skipped while the effects setting is off
-                TransferFx.feedItem(core, factory, item.color);
+            int remaining = stock;
+            while(remaining > 0 && active > 0){
+                int share = remaining / active;
+                int extra = remaining % active;
+                int seen = 0;
+                int movedThisPass = 0;
+
+                for(int i = 0; i < count; i++){
+                    if(rooms[i] <= 0) continue;
+                    int want = share + (seen < extra ? 1 : 0);
+                    seen++;
+                    if(want <= 0) continue;
+
+                    int flow = Math.min(want, rooms[i]);
+                    Building factory = factories.get(i);
+                    if(!factory.acceptItem(core, item)){
+                        rooms[i] = 0;
+                        active--;
+                        continue;
+                    }
+                    for(int k = 0; k < flow; k++){
+                        core.items.remove(item, 1);
+                        factory.handleItem(core, item);
+                    }
+                    //visual only: the move above already happened, the effect cannot
+                    //change it and is skipped while the effects setting is off
+                    TransferFx.feedItem(core, factory, item.color);
+                    rooms[i] -= flow;
+                    remaining -= flow;
+                    movedThisPass += flow;
+                    if(rooms[i] <= 0) active--;
+                }
+                if(movedThisPass == 0) break;
             }
         }
     }
 
-    /** Moves one produced item of every output kind per factory into the core cache; the ports drain it from there. */
+    /** Moves every produced item of every output kind per factory into the core cache, up to its remaining per-kind room. */
     public static void collectOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
 
@@ -137,8 +180,6 @@ public class FactoryItemRouter{
 
             if(factory.block instanceof GenericCrafter crafter){
                 if(crafter.outputItems != null){
-                    //one item per output kind per tick: a successful kind must not
-                    //starve the kinds behind it
                     for(ItemStack output : crafter.outputItems){
                         collect(core, factory, output.item);
                     }
@@ -148,8 +189,8 @@ public class FactoryItemRouter{
             }else if(factory.block instanceof Separator separator){
                 //results is a weighted table of possible products, not an
                 //inventory: only kinds the recipe actually placed in the factory
-                //are collected, and only once per kind per tick. Input items such
-                //as a disassembler's scrap are not in this table and never move.
+                //are collected, and each kind only once per building. Input items
+                //such as a disassembler's scrap are not in this table and never move.
                 seen.clear();
                 if(separator.results != null){
                     for(ItemStack result : separator.results){
@@ -163,12 +204,12 @@ public class FactoryItemRouter{
     }
 
     /**
-     * Moves one item of every eligible kind per output port per tick out of the
-     * core cache. A kind is eligible only while its live core stock is at least
-     * half of its per-kind capacity. A filtered port only receives the item its
-     * filter names; an unfiltered port receives every eligible item, each at its
-     * own rate. An item no port accepts, or one below the threshold, waits in
-     * the core.
+     * Moves each eligible kind out of the core cache into each output port, up to
+     * that port's remaining per-kind room. A kind is eligible only while its live
+     * core stock is at least half of its per-kind capacity. A filtered port only
+     * receives the item its filter names; an unfiltered port receives every
+     * eligible item. A port that is full or refuses is skipped, and an item below
+     * the threshold stays in the core.
      */
     public static void routeOutputs(FactoryCore.FactoryCoreBuild core){
         if(core.boundsWidth <= 0 || core.boundsHeight <= 0) return;
@@ -213,38 +254,47 @@ public class FactoryItemRouter{
         return out;
     }
 
-    /** Puts one item from the factory into the core cache; {@code false} when the cache is full. */
-    private static boolean collect(FactoryCore.FactoryCoreBuild core, Building factory, Item item){
-        if(factory.items.get(item) <= 0) return false;
+    /** Moves every produced item of this kind the core can hold from the factory into the cache. */
+    private static void collect(FactoryCore.FactoryCoreBuild core, Building factory, Item item){
+        int available = factory.items.get(item);
+        if(available <= 0) return;
 
         //the core counts each item kind, not its total, so one kind cannot fill the cache
-        if(core.items.get(item) >= core.block.itemCapacity) return false;
+        int room = core.block.itemCapacity - core.items.get(item);
+        int flow = Math.min(available, room);
+        if(flow <= 0) return;
 
-        core.items.add(item, 1);
-        factory.removeStack(item, 1);
-        //one direction of the visual layer only; the collected amount stays exactly one
+        core.items.add(item, flow);
+        factory.removeStack(item, flow);
+        //one direction of the visual layer only; the visual throttle decides how often it is drawn
         TransferFx.collectItem(core, factory, item.color);
-        return true;
     }
 
     /**
-     * Moves one item from the core cache into the port, if that port's filter
-     * accepts it and the core still holds at least half of the item's per-kind
-     * capacity. The stock is read again for every move, so a move that leaves
-     * the core below the threshold stops the remaining ports of this tick.
+     * Moves the whole allowed batch from the core cache into the port: as large
+     * as the core stock, the port's remaining per-kind room and acceptance allow,
+     * and only while the core still holds at least half of that kind's capacity.
+     * The stock is read again for every port, so a batch that leaves the core
+     * below the threshold stops the remaining ports of this tick.
      */
     private static boolean push(FactoryCore.FactoryCoreBuild core, ItemOutputPort.ItemOutputPortBuild port, Item item){
         //Membership does not imply team ownership.
         if(port.team != core.team) return false;
         //only a kind at half of its own capacity may leave the core; the live
-        //read before every move is what stops the later ports once the stock
+        //read before every port is what stops the later ports once the stock
         //has dropped below the threshold
-        if(core.items.get(item) < core.block.itemCapacity / 2) return false;
-        if(core.items.get(item) <= 0) return false;
+        int stock = core.items.get(item);
+        if(stock < core.block.itemCapacity / 2) return false;
         if(!port.acceptItem(core, item)) return false;
 
-        core.items.remove(item, 1);
-        port.handleItem(core, item);
+        //the port counts each item kind, so cap the move by this kind's own room
+        int flow = Math.min(stock, port.block.itemCapacity - port.items.get(item));
+        if(flow <= 0) return false;
+
+        core.items.remove(item, flow);
+        for(int k = 0; k < flow; k++){
+            port.handleItem(core, item);
+        }
         return true;
     }
 }

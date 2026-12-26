@@ -28,10 +28,11 @@ import static mindustry.Vars.*;
  * pushes nothing. The value is saved with the building and travels over the
  * vanilla config channel, so no extra sync field is needed.
  *
- * <p>The port pushes five units of its filtered liquid every tick (300
- * liquid/s), only into a neighbour that accepts the liquid. A liquid that no
- * neighbour accepts stays in the port; the port does not void it. Its capacity
- * counts each liquid kind, so one kind cannot fill the whole port.
+ * <p>Every tick the port pushes its whole filtered liquid stock, only into
+ * neighbours that accept the liquid, until the port is empty or every neighbour
+ * is full or refuses. A liquid that no neighbour accepts stays in the port; the
+ * port does not void it. Its capacity counts each liquid kind, so one kind
+ * cannot fill the whole port.
  */
 public class LiquidOutputPort extends Block{
 
@@ -40,7 +41,7 @@ public class LiquidOutputPort extends Block{
         destructible = true;
         hasLiquids = true;
         liquidCapacity = 50f;
-        //pushing five units per tick needs an update of its own
+        //pushing the cached stock needs an update of its own
         update = true;
         configurable = true;
         saveConfig = true;
@@ -63,17 +64,15 @@ public class LiquidOutputPort extends Block{
 
         @Override
         public void updateTile(){
-            //an unconfigured port pushes nothing; a configured one pushes only its
-            //own liquid, five units per tick
+            //an unconfigured port pushes nothing; a configured one pushes its whole
+            //own liquid stock
             if(filter == null) return;
             if(liquids.get(filter) > 0f) push(filter);
         }
 
-        /** Pushes up to five units of this liquid to the neighbours that accept it. */
+        /** Pushes as much of this liquid as the accepting neighbours have room for. */
         private void push(Liquid liquid){
-            //the port pushes a fixed five units per liquid per tick, so its rate
-            //is exactly 300 liquid/s per kind
-            float remaining = Math.min(FactoryLiquidRouter.liquidPerTick, liquids.get(liquid));
+            float remaining = liquids.get(liquid);
 
             for(int i = 0; i < proximity.size && remaining > 0.0001f; i++){
                 Building other = proximity.get(i);

@@ -164,16 +164,21 @@ def test_fx_item_feed(fx):
 
 
 def test_fx_item_collect(fx):
-    """One smelter holding its output: the collect direction emits 10 times in 60 ticks."""
+    """One smelter's collected output: the collect direction still emits once per 6-tick window.
+
+    Under #48 the whole 6-item batch moves on the first tick of each window; the
+    next five ticks have nothing left to collect, so the visual throttle, not a
+    routing limit, decides how many emissions are counted.
+    """
     fx.reset(48, 48)
     place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR)
     check("fx_item_collect.formed", core_fields(fx)["formed"], True)
 
     reset_counters(fx)
-    #the factory holds more than one item per tick and than the core's capacity,
-    #so the collect direction has a successful move in every window
-    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], items={"surge-alloy": 300})
-    fx.tick(60)
+    #one 6-tick window's supply of output: collected in one batch on its first tick
+    for _ in range(WINDOWS):
+        fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], items={"surge-alloy": WINDOW})
+        fx.tick(WINDOW)
 
     state = core_fields(fx)
     print(f"OBS fx_item_collect feed={state['feedFxEmissions']} collect={state['collectFxEmissions']}")

@@ -29,11 +29,11 @@ import static mindustry.Vars.*;
  * item through. The value is saved with the building and travels over the
  * vanilla config channel, so no extra sync field is needed.
  *
- * <p>The port pushes one item of every kind it holds every
- * {@link FactoryItemRouter#ticksPerItem} ticks (60 items per second per kind),
- * only into a neighbour that accepts it. An item that no neighbour accepts stays
- * in the port; the port does not void it. The capacity counts each item kind
- * (20 of each), so one kind cannot fill the whole port.
+ * <p>Every tick the port pushes every item of each kind it holds, one item per
+ * {@code dump} call, only into a neighbour that accepts it, until the port is
+ * empty or every neighbour is full or refuses. An item that no neighbour accepts
+ * stays in the port; the port does not void it. The capacity counts each item
+ * kind (20 of each), so one kind cannot fill the whole port.
  */
 public class ItemOutputPort extends Block{
 
@@ -42,7 +42,7 @@ public class ItemOutputPort extends Block{
         destructible = true;
         hasItems = true;
         itemCapacity = 20;
-        //pushing one item per tick window needs an update of its own
+        //pushing the cached stock needs an update of its own
         update = true;
         configurable = true;
         saveConfig = true;
@@ -63,15 +63,19 @@ public class ItemOutputPort extends Block{
 
         @Override
         public void updateTile(){
-            //one dump per held kind: dump(item) pushes one item to a neighbour that
-            //accepts it and leaves it here when none does, and the timer caps each
-            //kind at the same rate. Dumping once for the whole inventory would let
-            //the first kind starve the others. Check the live filter before each
-            //push so a filter change also applies to items already cached here.
-            if(items.total() <= 0 || !timer(timerDump, FactoryItemRouter.ticksPerItem)) return;
+            //One dump per held kind: each successful dump(item) pushes one item to
+            //a neighbour that accepts it, so repeat it for this kind until the
+            //port is empty or no neighbour accepts any more. Doing a whole kind
+            //at a time lets the first kind not starve the others. Check the live
+            //filter before each kind so a filter change also applies to items
+            //already cached here.
+            if(items.total() <= 0) return;
 
             for(Item item : content.items()){
-                if(items.get(item) > 0 && (filter == null || filter == item)) dump(item);
+                if(filter != null && filter != item) continue;
+                while(items.get(item) > 0 && dump(item)){
+                    //keep pushing this kind until it is empty or refused
+                }
             }
         }
 

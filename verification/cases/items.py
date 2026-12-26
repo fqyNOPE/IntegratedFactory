@@ -4,27 +4,26 @@ A formed structure has one cache, the core, and this module observes each leg of
 the path from the game side:
 
 * a neighbour pushes items into an item input port, up to 20 of each item;
-* task #37: an item input port hands one item of a held kind to the core only
-  while the live core stock of that kind is below ``itemCapacity / 2 - 1``
-  (below 49 of 100). One move then reaches at most 49, strictly below the 50
-  output threshold. A blocked kind waits in the port without stopping another
-  kind or another port, and the stock is read again before every move;
-* the core pulls one item per held kind per port every tick (60 items/s) into its
-  own cache, then hands one item per kind per tick to every factory whose
-  ``block.consumesItem(item)`` is true, so an item the cache cannot hold waits in
-  the port and an item no factory wants waits in the core;
-* the core collects the factory's ``outputItems`` into its own cache first; that
-  collection is not capped by the input ceiling and may still raise a kind from
-  49 to 50. An output port only forwards what the core hands over: one item per
-  port per tick (60 items/s), an empty filter accepts every item and a filter is
-  a whitelist, including for items already cached in the port when the filter
-  changes;
-* task #35: the core hands an item kind to an output port only while its own
-  stock of that kind is at least half of its 100-per-kind capacity, i.e. 50,
-  re-checked before every move. From 50 one item moves and the core is at 49,
-  so no other port may take that kind in the same tick. A kind at 49 stays in
-  the core even when the port is empty and unfiltered. The port's own push of
-  what it already holds does not depend on the core's stock;
+* task #37 and #48: an item input port hands a held kind to the core only while
+  the live core stock of that kind is below ``itemCapacity / 2 - 1`` (below 49
+  of 100). One move fills whatever room is left up to 49, so one tick can move
+  a whole 20-item port but never reaches 50. A blocked kind waits in the port
+  without stopping another kind or another port, and the stock is read again
+  before every move;
+* #48: every path moves the whole allowed batch in one tick. The core pulls all
+  of each held kind that fits its cache, splits it among the interior factories
+  that consume and accept it (an equal share with remainder in fixed order,
+  and unused shares passed on), collects every produced item that fits, and
+  hands each output port its remaining per-kind room. An empty filter accepts
+  every item and a filter is a whitelist, including for items already cached in
+  the port when the filter changes;
+* task #35 with #48 batching: the core hands an item kind to an output port only
+  while its own stock of that kind is at least half of its 100-per-kind
+  capacity, i.e. 50, re-checked before every port. One delivery is as large as
+  the port's remaining per-kind room, so starting at 50 an empty port receives
+  20 and the core is at 30, below the gate for every later port of that tick. A
+  kind at 49 stays in the core even when the port is empty and unfiltered. The
+  port's own push of what it already holds does not depend on the core's stock;
 * the core cache holds 100 of each item, not 100 items in total.
 * vanilla ``separator`` and ``disassembler`` blocks pick one result of their
   weighted ``results`` table when a craft completes; the core collects those
@@ -240,7 +239,7 @@ def test_item_input_to_core_without_factory(fx):
 
 
 def test_item_output(fx):
-    """A first alloy waits below the 50 gate; seeding 50 lets the unfiltered port push 20 at 60 items/s."""
+    """A first alloy waits below the 50 gate; seeding 50 fills the unfiltered port's 20-kind room in one tick."""
     fx.reset(48, 48)
     place_and_scan(fx)
     check("item_output.formed", core_state(fx)["formed"], True)
@@ -257,25 +256,26 @@ def test_item_output(fx):
     check("item_output.produced-below-threshold-core", core.get("surge-alloy", 0), 1)
     check("item_output.produced-below-threshold-port", out["items"].get("surge-alloy", 0), 0)
 
-    # reaching the threshold (half of 100) lets one item move to the unfiltered port
+    # #48: reaching the threshold (half of 100) lets the whole port room move in
+    # one tick; from 50 the unfiltered port takes its 20-per-kind capacity and
+    # leaves the core at 30, below the gate
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"surge-alloy": 50})
     fx.tick(1)
     out = port_state(fx, OUTPUT, fields=("filter",))
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
-    check("item_output", out["items"].get("surge-alloy", 0), 1)
-    check("item_output.core-after-delivery", core.get("surge-alloy", 0), 49)
+    check("item_output", out["items"].get("surge-alloy", 0), 20)
+    check("item_output.core-after-delivery", core.get("surge-alloy", 0), 30)
     check("item_output.ports-empty", port_state(fx, INPUT_A)["itemsTotal"] +
           port_state(fx, INPUT_B)["itemsTotal"], 0)
 
-    # a container against the port observes the outgoing direction and its rate:
-    # one item per tick is exactly 20 items in 20 ticks, which also fills the
-    # port's 20-per-kind capacity
+    # #48: a container against the port observes the outgoing direction in one
+    # tick: the port's whole 20-per-kind stock is pushed until it is empty
     fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
     fx.set(OUTPUT[0], OUTPUT[1], items={"surge-alloy": 20})
-    fx.tick(20)
+    fx.tick(1)
 
     pushed = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"].get("surge-alloy", 0)
-    check("item_output.push-rate", pushed, 20)
+    check("item_output.push-batch", pushed, 20)
     check("item_output.kept", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 0)
 
 
@@ -283,20 +283,20 @@ def test_item_output_via_core(fx):
     """The core hands items to the ports, and its filter decides what may leave.
 
     The structure has no interior factory, so the core cache is the only source.
-    An empty item filter accepts every item, so 70 copper in the core reach the
-    port at one item per tick until the port's 20-per-kind capacity is full: 20 in
-    the port and 50 (the half-capacity threshold) left in the core after 60 ticks
-    (AC-8). A filter that does not name an item keeps that item in the core, and a
-    matching filter lets the port receive one item per tick up to the same capacity.
+    An empty item filter accepts every item, so 70 copper in the core fill the
+    port's 20-per-kind capacity in one tick: 20 in the port and 50 (the
+    half-capacity threshold) left in the core (AC-8). A filter that does not name
+    an item keeps that item in the core, and a matching filter lets the port
+    receive its whole remaining room in one tick.
     """
     fx.reset(48, 48)
     place_bare(fx)
     check("item_output_via_core.formed", core_state(fx)["formed"], True)
 
     # an empty item filter still forwards everything the core hands over; 70 is
-    # 20 above the 50 threshold, so exactly 20 items can reach the full port
+    # 20 above the 50 threshold, so exactly 20 items reach the full port in one tick
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 70})
-    fx.tick(60)
+    fx.tick(1)
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check("item_output_via_core.empty-filter-port", out["items"].get("copper", 0), 20)
@@ -314,11 +314,11 @@ def test_item_output_via_core(fx):
     check("item_output_via_core.filter-keeps", core["items"].get("surge-alloy", 0), 50)
     check("item_output_via_core.filter-port-empty", out["items"].get("surge-alloy", 0), 0)
 
-    # the matching filter lets the core hand over one item per tick until the port
-    # is full: 70 in the core still leaves 50 after the port takes 20
+    # the matching filter lets the core hand over the port's whole room in one
+    # tick until the port is full: 70 in the core still leaves 50 after 20 arrive
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"surge-alloy": 70})
     fx.config(OUTPUT[0], OUTPUT[1], "surge-alloy")
-    fx.tick(60)
+    fx.tick(1)
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
     check("item_output_via_core.port-rate", out["items"].get("surge-alloy", 0), 20)
@@ -369,13 +369,13 @@ def test_item_filter(fx):
     check("item_filter.matching-port-below-threshold", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 0)
     check("item_filter.unfiltered-below-threshold", port_state(fx, unfiltered)["itemsTotal"], 0)
 
-    # at 50 the matching filter wins the single move; the core is then at 49 and
-    # the unfiltered port behind it gets nothing, even though that port is empty
+    # at 50 the matching filter wins the whole batch; the core is then at 30
+    # and the unfiltered port behind it gets nothing, even though it is empty
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"surge-alloy": 50})
     fx.tick(1)
-    check("item_filter.matching-port", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 1)
+    check("item_filter.matching-port", port_state(fx, OUTPUT)["items"].get("surge-alloy", 0), 20)
     check("item_filter.unfiltered-idle", port_state(fx, unfiltered)["itemsTotal"], 0)
-    check("item_filter.core-kept-after-priority", fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("surge-alloy", 0), 49)
+    check("item_filter.core-kept-after-priority", fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("surge-alloy", 0), 30)
 
 
 def filter_observation(fx, label):
@@ -397,9 +397,9 @@ def cache_copper_and_lead_with_blocked_receiver(fx, prefix):
     and lead slots to that limit makes it refuse both items without placing a
     test-only block next to the port. The receiver is emptied only after both
     kinds are already in the port, so the first output tick opens the phase
-    observed by the filter regression. The core is seeded just above the 50
-    threshold so exactly the stated amount reaches the blocked port and the core
-    is left one below the gate: 59 copper gives ten moves and 64 lead fifteen.
+    observed by the filter regression. Under #48 batching one move fills the
+    port's 20-per-kind room: 59 copper leaves 20 cached and 39 in the core, and
+    64 lead leaves 20 cached and 44 in the core.
     """
     fx.reset(48, 48)
     place_bare(fx)
@@ -420,10 +420,10 @@ def cache_copper_and_lead_with_blocked_receiver(fx, prefix):
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 59})
     fx.tick(12)
     port, receiver = filter_observation(fx, f"{prefix}.copper-blocked")
-    check(f"{prefix}.copper-cached-while-blocked", port["items"].get("copper", 0), 10)
+    check(f"{prefix}.copper-cached-while-blocked", port["items"].get("copper", 0), 20)
     check(f"{prefix}.receiver-full-copper", receiver.get("copper", 0), 300)
     check(f"{prefix}.copper-core-below-threshold",
-          fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("copper", 0), 49)
+          fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("copper", 0), 39)
 
     fx.config(OUTPUT[0], OUTPUT[1], "lead")
     check(
@@ -434,11 +434,11 @@ def cache_copper_and_lead_with_blocked_receiver(fx, prefix):
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"lead": 64})
     fx.tick(16)
     port, receiver = filter_observation(fx, f"{prefix}.lead-blocked")
-    check(f"{prefix}.copper-kept-while-blocked", port["items"].get("copper", 0), 10)
-    check(f"{prefix}.lead-cached-while-blocked", port["items"].get("lead", 0), 15)
+    check(f"{prefix}.copper-kept-while-blocked", port["items"].get("copper", 0), 20)
+    check(f"{prefix}.lead-cached-while-blocked", port["items"].get("lead", 0), 20)
     check(f"{prefix}.receiver-full-lead", receiver.get("lead", 0), 300)
     check(f"{prefix}.lead-core-below-threshold",
-          fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("lead", 0), 49)
+          fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"].get("lead", 0), 44)
 
     # Draining the receiver's two seeded slots makes the same adjacent container
     # accept both items again. It is an external drain, so the conservation
@@ -456,32 +456,31 @@ def test_item_filter_change(fx):
     fx.tick(1)
     port, receiver = filter_observation(fx, "item_filter_change.first-output")
     check("item_filter_change.next-output-rejects-old-copper", receiver.get("copper", 0), 0)
-    check("item_filter_change.next-output-allows-lead", receiver.get("lead", 0), 1)
-    check("item_filter_change.next-output-keeps-copper-in-port", port["items"].get("copper", 0), 10)
-    check("item_filter_change.next-output-lead-in-port", port["items"].get("lead", 0), 14)
+    check("item_filter_change.next-output-allows-lead", receiver.get("lead", 0), 20)
+    check("item_filter_change.next-output-keeps-copper-in-port", port["items"].get("copper", 0), 20)
+    check("item_filter_change.next-output-lead-in-port", port["items"].get("lead", 0), 0)
 
-    # Five more cycles deliver one lead each (six in six ticks) while copper
-    # remains in the port; the old kind neither leaks nor starves the new one.
+    # The whole filtered lead stock was delivered in one batch; copper remains
+    # cached and the old kind does not leak while the new one drains.
     fx.tick(5)
     port, receiver = filter_observation(fx, "item_filter_change.six-cycles")
-    check("item_filter_change.lead-rate-one-per-tick", receiver.get("lead", 0), 6)
-    check("item_filter_change.copper-retained-six-cycles", port["items"].get("copper", 0), 10)
+    check("item_filter_change.lead-batch", receiver.get("lead", 0), 20)
+    check("item_filter_change.copper-retained-six-cycles", port["items"].get("copper", 0), 20)
     check("item_filter_change.only-lead-delivered-six-cycles", receiver.get("copper", 0), 0)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
-    # Both kinds sit one item below the gate in the core: no new supply reaches
+    # Both kinds sit below the gate in the core: no new supply reaches
     # the port once the receiver is open, but that sub-threshold stock is not voided.
-    check("item_filter_change.no-new-supply-core-copper", core.get("copper", 0), 49)
-    check("item_filter_change.no-new-supply-core-lead", core.get("lead", 0), 49)
+    check("item_filter_change.no-new-supply-core-copper", core.get("copper", 0), 39)
+    check("item_filter_change.no-new-supply-core-lead", core.get("lead", 0), 44)
 
-    # Supply is now paused. Four more cycles are still governed by the lead
-    # filter before the filter is cleared.
+    # Supply stays paused under the lead filter before the filter is cleared.
     fx.tick(4)
     port, receiver = filter_observation(fx, "item_filter_change.supply-paused")
-    check("item_filter_change.paused-lead-rate", receiver.get("lead", 0), 10)
-    check("item_filter_change.paused-copper-stays", port["items"].get("copper", 0), 10)
-    check("item_filter_change.paused-lead-port", port["items"].get("lead", 0), 5)
-    check("item_filter_change.paused-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
-    check("item_filter_change.paused-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
+    check("item_filter_change.paused-lead-kept", receiver.get("lead", 0), 20)
+    check("item_filter_change.paused-copper-stays", port["items"].get("copper", 0), 20)
+    check("item_filter_change.paused-lead-port", port["items"].get("lead", 0), 0)
+    check("item_filter_change.paused-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 20)
+    check("item_filter_change.paused-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 20)
 
     # The fixture can configure a named item but has no UI clear action; setting
     # the live filter field to None establishes the same unfiltered state that
@@ -492,34 +491,34 @@ def test_item_filter_change(fx):
         port_state(fx, OUTPUT, fields=("filter",))["fields"]["filter"],
         None,
     )
-    fx.tick(3)
-    port, receiver = filter_observation(fx, "item_filter_change.filter-cleared-three-cycles")
-    check("item_filter_change.clear-allows-copper", receiver.get("copper", 0), 3)
-    check("item_filter_change.clear-allows-lead", receiver.get("lead", 0), 13)
-    check("item_filter_change.clear-copper-rate", port["items"].get("copper", 0), 7)
-    check("item_filter_change.clear-lead-rate", port["items"].get("lead", 0), 2)
-    check("item_filter_change.clear-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
-    check("item_filter_change.clear-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
+    fx.tick(1)
+    port, receiver = filter_observation(fx, "item_filter_change.filter-cleared")
+    check("item_filter_change.clear-allows-copper", receiver.get("copper", 0), 20)
+    check("item_filter_change.clear-allows-lead", receiver.get("lead", 0), 20)
+    check("item_filter_change.clear-copper-batch", port["items"].get("copper", 0), 0)
+    check("item_filter_change.clear-lead-batch", port["items"].get("lead", 0), 0)
+    check("item_filter_change.clear-total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 20)
+    check("item_filter_change.clear-total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 20)
 
     fx.tick(8)
     port, receiver = filter_observation(fx, "item_filter_change.unfiltered-drained")
     check("item_filter_change.unfiltered-port-empty", port["itemsTotal"], 0)
-    check("item_filter_change.unfiltered-all-copper", receiver.get("copper", 0), 10)
-    check("item_filter_change.unfiltered-all-lead", receiver.get("lead", 0), 15)
+    check("item_filter_change.unfiltered-all-copper", receiver.get("copper", 0), 20)
+    check("item_filter_change.unfiltered-all-lead", receiver.get("lead", 0), 20)
 
 
 def test_item_filter_switch_back(fx):
     """Switching lead back to copper resumes only copper output (task #31 control)."""
     cache_copper_and_lead_with_blocked_receiver(fx, "item_filter_switch_back")
 
-    # With the receiver open and the filter still lead, eight cycles deliver
-    # eight lead; seven lead and all ten copper stay cached in the port.
+    # With the receiver open and the filter still lead, the whole lead stock is
+    # delivered in one batch and all copper stays cached in the port.
     fx.tick(8)
     port, receiver = filter_observation(fx, "item_filter_switch_back.lead-eight-cycles")
-    check("item_filter_switch_back.before-switch-lead", receiver.get("lead", 0), 8)
+    check("item_filter_switch_back.before-switch-lead", receiver.get("lead", 0), 20)
     check("item_filter_switch_back.before-switch-no-copper", receiver.get("copper", 0), 0)
-    check("item_filter_switch_back.before-switch-copper-port", port["items"].get("copper", 0), 10)
-    check("item_filter_switch_back.before-switch-lead-port", port["items"].get("lead", 0), 7)
+    check("item_filter_switch_back.before-switch-copper-port", port["items"].get("copper", 0), 20)
+    check("item_filter_switch_back.before-switch-lead-port", port["items"].get("lead", 0), 0)
 
     fx.config(OUTPUT[0], OUTPUT[1], "copper")
     check(
@@ -529,18 +528,18 @@ def test_item_filter_switch_back(fx):
     )
     fx.tick(1)
     port, receiver = filter_observation(fx, "item_filter_switch_back.copper-first-output")
-    check("item_filter_switch_back.next-output-copper", receiver.get("copper", 0), 1)
-    check("item_filter_switch_back.next-output-lead-stays", receiver.get("lead", 0), 8)
-    check("item_filter_switch_back.next-output-keeps-lead-in-port", port["items"].get("lead", 0), 7)
+    check("item_filter_switch_back.next-output-copper", receiver.get("copper", 0), 20)
+    check("item_filter_switch_back.next-output-lead-stays", receiver.get("lead", 0), 20)
+    check("item_filter_switch_back.next-output-keeps-lead-in-port", port["items"].get("lead", 0), 0)
 
     fx.tick(2)
-    port, receiver = filter_observation(fx, "item_filter_switch_back.copper-three-cycles")
-    check("item_filter_switch_back.copper-continues", receiver.get("copper", 0), 3)
-    check("item_filter_switch_back.copper-rate", port["items"].get("copper", 0), 7)
-    check("item_filter_switch_back.lead-remains-cached", port["items"].get("lead", 0), 7)
-    check("item_filter_switch_back.lead-not-pushed", receiver.get("lead", 0), 8)
-    check("item_filter_switch_back.total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 10)
-    check("item_filter_switch_back.total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 15)
+    port, receiver = filter_observation(fx, "item_filter_switch_back.copper-after-three-ticks")
+    check("item_filter_switch_back.copper-continues", receiver.get("copper", 0), 20)
+    check("item_filter_switch_back.copper-drained", port["items"].get("copper", 0), 0)
+    check("item_filter_switch_back.lead-remains-delivered", port["items"].get("lead", 0), 0)
+    check("item_filter_switch_back.lead-not-pushed-again", receiver.get("lead", 0), 20)
+    check("item_filter_switch_back.total-copper", port["items"].get("copper", 0) + receiver.get("copper", 0), 20)
+    check("item_filter_switch_back.total-lead", port["items"].get("lead", 0) + receiver.get("lead", 0), 20)
 
 
 def test_all_four_ingredients(fx):
@@ -626,8 +625,9 @@ def test_item_input_multi(fx):
     """One item input port hands every held item to a factory (task #14).
 
     Copper and lead both go to the smelter, which consumes both but cannot start
-    a craft without the other two ingredients, so each kind accumulates at one
-    item per tick. Before the fix only copper moved while it existed.
+    a craft without the other two ingredients, so each kind accumulates. Under
+    #48 batching both kinds move all ten items in the first tick. Before the fix
+    only copper moved while it existed.
     """
     fx.reset(48, 48)
     place_and_scan(fx)
@@ -637,8 +637,8 @@ def test_item_input_multi(fx):
     fx.tick(5)
 
     smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])
-    check("item_input_multi.copper-early", smelter["items"].get("copper", 0), 5)
-    check("item_input_multi.lead-early", smelter["items"].get("lead", 0), 5)
+    check("item_input_multi.copper-early", smelter["items"].get("copper", 0), 10)
+    check("item_input_multi.lead-early", smelter["items"].get("lead", 0), 10)
 
     fx.tick(55)
     smelter = fx.building(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1])
@@ -665,9 +665,9 @@ def test_item_input_multi_two_consumers(fx):
 def test_item_output_multi_route(fx):
     """The core hands every held item to an unfiltered output port (task #14).
 
-    The port has no neighbour, so it only collects; each kind must arrive at one
-    item per tick. One core holds 70 of each kind: that is 20 moves down to the
-    port's 20-per-kind capacity, leaving the 50 threshold in the core.
+    The port has no neighbour, so it only collects; under #48 each kind arrives
+    as one batch filling the port's 20-per-kind capacity and leaves the other 50
+    in the core.
     """
     fx.reset(48, 48)
     place_bare(fx)
@@ -678,10 +678,10 @@ def test_item_output_multi_route(fx):
 
     out = port_state(fx, OUTPUT)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
-    check("item_output_multi_route.copper-early", out["items"].get("copper", 0), 5)
-    check("item_output_multi_route.lead-early", out["items"].get("lead", 0), 5)
-    check("item_output_multi_route.copper-early-core", core["items"].get("copper", 0), 65)
-    check("item_output_multi_route.lead-early-core", core["items"].get("lead", 0), 65)
+    check("item_output_multi_route.copper-early", out["items"].get("copper", 0), 20)
+    check("item_output_multi_route.lead-early", out["items"].get("lead", 0), 20)
+    check("item_output_multi_route.copper-early-core", core["items"].get("copper", 0), 50)
+    check("item_output_multi_route.lead-early-core", core["items"].get("lead", 0), 50)
 
     # the port counts each kind separately, so both kinds reach their own 20
     fx.tick(55)
@@ -698,14 +698,14 @@ def test_item_output_multi_route(fx):
 
 
 def test_item_output_multi_push(fx):
-    """An unfiltered output port pushes every held item to an accepting neighbour."""
+    """An unfiltered output port pushes every held item to an accepting neighbour in one tick."""
     fx.reset(48, 48)
     place_bare(fx)
     fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
     fx.tick(1)
 
     fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 20, "lead": 20})
-    fx.tick(20)
+    fx.tick(1)
 
     container = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])
     check("item_output_multi_push.copper", container["items"].get("copper", 0), 20)
@@ -788,12 +788,12 @@ def test_item_supply_two_factories(fx):
 
 
 def test_item_collect_two_factories(fx):
-    """A nearly full core collects from both presses in the same tick (task #17).
+    """A nearly full core collects the whole room from the first press once (task #17, #48).
 
     The core holds 98 graphite of its 100-per-kind limit, and each press holds
-    10. Two free slots must be split between the two presses: before the fix the
-    interior scan listed a 2x2 factory once per tile, so the first press in tile
-    order filled both slots and the second one gave nothing.
+    10. The first press in tile order hands over both free slots as one batch and
+    the second keeps its stock; the 2x2 press is still collected once per tick,
+    and nothing is created or voided.
     """
     fx.reset(48, 48)
     place_item_supply_structure(fx)
@@ -807,8 +807,9 @@ def test_item_collect_two_factories(fx):
     a, b = held(fx, SUPPLY_PRESS_A, GRAPHITE), held(fx, SUPPLY_PRESS_B, GRAPHITE)
     core = fx.building(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1])["items"].get(GRAPHITE, 0)
     print(f"OBS item_collect.two a={a} b={b} core={core}")
-    check_true("item_collect.a-dropped", a < 10)
-    check_true("item_collect.b-dropped", b < 10)
+    check("item_collect.a-batch-room", a, 8)
+    check("item_collect.b-kept-when-core-full", b, 10)
+    check("item_collect.core-full", core, 100)
     # neither the router nor a full core may create or void an item
     check("item_collect.conserved", a + b + core, 118)
 
@@ -971,9 +972,12 @@ def test_separator_collects_products_without_output_port(fx):
 def test_separator_collects_products_with_unfiltered_output_port(fx):
     """All separator product kinds reach the core and an unfiltered port's receiver.
 
-    The same 49-per-kind floor sits in the core before the crafts. Each product
-    raises its kind to 50 in the collect step, so the route step may hand that
-    one item to the unfiltered port; the floor never leaves the core.
+    The same 49-per-kind floor sits in the core before the crafts. The first
+    product of each kind raises it to 50 in the collect step, so the route step
+    hands the port's whole 20-per-kind room to the unfiltered port in one batch;
+    the core then sits below the gate again and keeps the rest. The receiver
+    therefore gets 20 of every product kind and the core keeps 29 plus the
+    number of that kind the separator produced.
     """
     fx.reset(48, 48)
     place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True)
@@ -1000,11 +1004,13 @@ def test_separator_collects_products_with_unfiltered_output_port(fx):
         fx, "separator_unfiltered.all-crafts", SEPARATOR_ANCHOR, with_output=True
     )
     for item, amount in SEPARATOR_RESULTS.items():
-        check(f"separator_unfiltered.receiver-{item}", receiver["items"].get(item, 0), amount)
+        check(f"separator_unfiltered.receiver-{item}", receiver["items"].get(item, 0), 20)
     for item in SEPARATOR_RESULTS:
-        check(f"separator_unfiltered.core-floor-{item}", core["items"].get(item, 0), OUTPUT_FLOOR)
-    check("separator_unfiltered.core-floor-only", sorted(core["items"]), sorted(SEPARATOR_RESULTS))
-    check("separator_unfiltered.core-floor-total", core["itemsTotal"], OUTPUT_FLOOR * len(SEPARATOR_RESULTS))
+        check(f"separator_unfiltered.core-kept-{item}", core["items"].get(item, 0),
+              29 + SEPARATOR_RESULTS[item])
+    check("separator_unfiltered.core-only-products", sorted(core["items"]), sorted(SEPARATOR_RESULTS))
+    check("separator_unfiltered.core-total", core["itemsTotal"],
+          29 * len(SEPARATOR_RESULTS) + sum(SEPARATOR_RESULTS.values()))
     check("separator_unfiltered.conserved", receiver["itemsTotal"] + core["itemsTotal"],
           OUTPUT_FLOOR * len(SEPARATOR_RESULTS) + sum(SEPARATOR_RESULTS.values()))
     check("separator_unfiltered.port-empty", port["itemsTotal"], 0)
@@ -1016,9 +1022,11 @@ def test_separator_filtered_output_port(fx):
     """A filtered port carries only its item; clearing it lets the other products out.
 
     The 49-per-kind floor is seeded before the crafts. Only lead has a matching
-    filter, so only lead's produced units cross the gate and reach the receiver;
-    the other produced units pile up on top of their floor in the core. Clearing
-    the filter lets those excess units cross as well, exactly the produced counts.
+    filter, so only lead crosses the gate: its first produced unit brings it to
+    50, one 20-item batch goes to the receiver, and the core keeps 33 after all
+    four leads. The other kinds pile up on top of their floor in the core.
+    Clearing the filter lets each kind that reached 50 (copper, graphite,
+    titanium) send one more 20-item batch; lead is then below the gate and stays.
     """
     fx.reset(48, 48)
     place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True, output_filter="lead")
@@ -1041,12 +1049,13 @@ def test_separator_filtered_output_port(fx):
     factory, core, port, receiver = factory_inventories(
         fx, "separator_filtered.all-crafts", SEPARATOR_ANCHOR, with_output=True
     )
-    check("separator_filtered.receiver-lead", receiver["items"].get("lead", 0), SEPARATOR_RESULTS["lead"])
+    check("separator_filtered.receiver-lead", receiver["items"].get("lead", 0), 20)
     for item in ("copper", "graphite", "titanium"):
         check(f"separator_filtered.receiver-keeps-{item}", receiver["items"].get(item, 0), 0)
         check(f"separator_filtered.core-{item}", core["items"].get(item, 0),
               OUTPUT_FLOOR + SEPARATOR_RESULTS[item])
-    check("separator_filtered.core-lead", core["items"].get("lead", 0), OUTPUT_FLOOR)
+    check("separator_filtered.core-lead", core["items"].get("lead", 0),
+          OUTPUT_FLOOR + SEPARATOR_RESULTS["lead"] - 20)
     check("separator_filtered.port-lead-drained", port["items"].get("lead", 0), 0)
     check("separator_filtered.factory-empty", factory["itemsTotal"], 0)
 
@@ -1063,17 +1072,20 @@ def test_separator_filtered_output_port(fx):
         fx, "separator_filtered.cleared", SEPARATOR_ANCHOR, with_output=True
     )
     for item, amount in SEPARATOR_RESULTS.items():
-        check(f"separator_filtered.cleared-receiver-{item}", receiver["items"].get(item, 0), amount)
-    for item in SEPARATOR_RESULTS:
-        check(f"separator_filtered.cleared-core-floor-{item}", core["items"].get(item, 0), OUTPUT_FLOOR)
-    check("separator_filtered.cleared-core-floor-total", core["itemsTotal"],
-          OUTPUT_FLOOR * len(SEPARATOR_RESULTS))
+        check(f"separator_filtered.cleared-receiver-{item}", receiver["items"].get(item, 0), 20)
+    for item in ("copper", "graphite", "titanium"):
+        check(f"separator_filtered.cleared-core-{item}", core["items"].get(item, 0),
+              OUTPUT_FLOOR + SEPARATOR_RESULTS[item] - 20)
+    check("separator_filtered.cleared-core-lead", core["items"].get("lead", 0),
+          OUTPUT_FLOOR + SEPARATOR_RESULTS["lead"] - 20)
+    check("separator_filtered.cleared-core-total", core["itemsTotal"],
+          OUTPUT_FLOOR * len(SEPARATOR_RESULTS) + sum(SEPARATOR_RESULTS.values()) - 80)
     check("separator_filtered.cleared-port-empty", port["itemsTotal"], 0)
     check("separator_filtered.cleared-factory-empty", factory["itemsTotal"], 0)
 
 
 def test_separator_capacity_and_rate(fx):
-    """Full core keeps products in the separator; freeing room collects one per tick."""
+    """Full core keeps products in the separator; freeing room collects the whole batch in one tick."""
     fx.reset(48, 48)
     place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=False)
     check("separator_capacity.formed", core_state(fx)["formed"], True)
@@ -1100,8 +1112,8 @@ def test_separator_capacity_and_rate(fx):
     check("separator_capacity.core-copper-stays-full", core["items"].get("copper", 0), 100)
     check("separator_capacity.core-lead-stays-full", core["items"].get("lead", 0), 100)
 
-    # Free exactly two copper slots in the core. One item has to move on each
-    # tick; lead stays put because its slot is still full.
+    # Free exactly two copper slots in the core. Both copper items move in one
+    # batch on the next tick; lead stays put because its slot is still full.
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 98})
     fx.tick(1)
     factory = fx.building(SEPARATOR_ANCHOR[0], SEPARATOR_ANCHOR[1], fields=("seed",))
@@ -1109,8 +1121,8 @@ def test_separator_capacity_and_rate(fx):
     print(
         f"OBS separator_capacity.after-one-tick factory={factory['items']} core={core['items']}"
     )
-    check("separator_capacity.one-collected-per-tick", core["items"].get("copper", 0), 99)
-    check("separator_capacity.factory-copper-after-one", factory["items"].get("copper", 0), 1)
+    check("separator_capacity.whole-batch-collected", core["items"].get("copper", 0), 100)
+    check("separator_capacity.factory-copper-after-one", factory["items"].get("copper", 0), 0)
     check("separator_capacity.copper-conserved-first", core["items"].get("copper", 0) + factory["items"].get("copper", 0), 100)
     check("separator_capacity.lead-still-in-factory", factory["items"].get("lead", 0), 1)
     check("separator_capacity.core-lead-still-full", core["items"].get("lead", 0), 100)
@@ -1121,7 +1133,7 @@ def test_separator_capacity_and_rate(fx):
     print(
         f"OBS separator_capacity.after-two-ticks factory={factory['items']} core={core['items']}"
     )
-    check("separator_capacity.second-collected", core["items"].get("copper", 0), 100)
+    check("separator_capacity.second-tick-core-stays-full", core["items"].get("copper", 0), 100)
     check("separator_capacity.factory-copper-empty", factory["items"].get("copper", 0), 0)
     check("separator_capacity.copper-conserved-second", core["items"].get("copper", 0) + factory["items"].get("copper", 0), 100)
     check("separator_capacity.seed-unchanged-by-collection", factory["fields"]["seed"], SEPARATOR_SEED + 3)
@@ -1160,8 +1172,10 @@ def test_disassembler_collects_all_products(fx):
     # products being routed through the port to the adjacent container.
     fx.set(DISASSEMBLER_ANCHOR[0], DISASSEMBLER_ANCHOR[1], items={"scrap": 0})
     # Route-phase fixture: seed each produced amount above a 49-per-kind floor.
-    # Collection itself was asserted above; this phase observes only routing,
-    # which lets exactly the produced amount out and leaves the floor in the core.
+    # Collection itself was asserted above; this phase observes only routing.
+    # Each kind is at least 50, so the unfiltered port takes its 20-item batch in
+    # one tick and the core drops below the gate, keeping 29 plus the produced
+    # amount.
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1],
            items={item: OUTPUT_FLOOR + amount for item, amount in DISASSEMBLER_RESULTS.items()})
     fx.place(OUTPUT[0], OUTPUT[1], ITEM_OUTPUT)
@@ -1172,15 +1186,16 @@ def test_disassembler_collects_all_products(fx):
     factory, core, port, receiver = factory_inventories(
         fx, "disassembler.output", DISASSEMBLER_ANCHOR, with_output=True
     )
-    for item, amount in DISASSEMBLER_RESULTS.items():
-        check(f"disassembler.receiver-{item}", receiver["items"].get(item, 0), amount)
+    for item in DISASSEMBLER_RESULTS:
+        check(f"disassembler.receiver-{item}", receiver["items"].get(item, 0), 20)
     check("disassembler.receiver-no-scrap", receiver["items"].get("scrap", 0), 0)
     check("disassembler.receiver-no-coal", receiver["items"].get("coal", 0), 0)
     check("disassembler.receiver-only-products", sorted(receiver["items"]), sorted(DISASSEMBLER_RESULTS))
     for item in DISASSEMBLER_RESULTS:
-        check(f"disassembler.routed-core-floor-{item}", core["items"].get(item, 0), OUTPUT_FLOOR)
-    check("disassembler.routed-core-floor-total", core["itemsTotal"],
-          OUTPUT_FLOOR * len(DISASSEMBLER_RESULTS))
+        check(f"disassembler.routed-core-kept-{item}", core["items"].get(item, 0),
+              OUTPUT_FLOOR + DISASSEMBLER_RESULTS[item] - 20)
+    check("disassembler.routed-core-total", core["itemsTotal"],
+          OUTPUT_FLOOR * len(DISASSEMBLER_RESULTS) + sum(DISASSEMBLER_RESULTS.values()) - 80)
     check("disassembler.routed-conserved", receiver["itemsTotal"] + core["itemsTotal"],
           OUTPUT_FLOOR * len(DISASSEMBLER_RESULTS) + sum(DISASSEMBLER_RESULTS.values()))
     check("disassembler.routed-port-empty", port["itemsTotal"], 0)
@@ -1243,12 +1258,14 @@ def place_item_output_pair(fx):
 
 
 def test_item_output_threshold(fx):
-    """Items: 49 stay in the core, 50 moves one and a second port cannot take more.
+    """Items: 49 stay in the core; from 50 an empty port takes its whole 20-item batch.
 
     The core counts each kind against its own 100-item capacity, so the gate is
-    50. The stock is checked live before every move: 49 sends nothing to an
-    empty unfiltered port, 50 sends exactly one item and leaves 49, and 51 can
-    give one to each of two ports before it also lands on 49.
+    50. The stock is checked live before every port: 49 sends nothing, 50 fills
+    one empty port (20) and leaves 30, below the gate for any later port of the
+    tick. With 70 the first port leaves 50, so a second port may also take its
+    20-item batch and the core ends at 30. A port that already holds stock only
+    receives its remaining room.
     """
     fx.reset(48, 48)
     place_bare(fx)
@@ -1270,13 +1287,13 @@ def test_item_output_threshold(fx):
     fx.tick(1)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     out = port_state(fx, OUTPUT)["items"]
-    check("item_threshold.at-50-port-one", out.get("copper", 0), 1)
-    check("item_threshold.at-50-core-49", core.get("copper", 0), 49)
+    check("item_threshold.at-50-port-20", out.get("copper", 0), 20)
+    check("item_threshold.at-50-core-30", core.get("copper", 0), 30)
     fx.tick(3)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     out = port_state(fx, OUTPUT)["items"]
-    check("item_threshold.after-move-stops-port", out.get("copper", 0), 1)
-    check("item_threshold.after-move-stops-core", core.get("copper", 0), 49)
+    check("item_threshold.after-move-stops-port", out.get("copper", 0), 20)
+    check("item_threshold.after-move-stops-core", core.get("copper", 0), 30)
 
     # one kind at 49 does not open the gate for itself, nor does another kind at
     # 50 close the gate for the kinds that are at or above it
@@ -1290,10 +1307,10 @@ def test_item_output_threshold(fx):
     second = port_state(fx, OUTPUT)["items"]
     check("item_threshold.kind-copper-stays", core.get("copper", 0), 49)
     check("item_threshold.kind-copper-no-port", first.get("copper", 0) + second.get("copper", 0), 0)
-    check("item_threshold.kind-lead-moves", core.get("lead", 0), 49)
-    check("item_threshold.kind-lead-one-move", first.get("lead", 0) + second.get("lead", 0), 1)
+    check("item_threshold.kind-lead-moves", core.get("lead", 0), 30)
+    check("item_threshold.kind-lead-batch", first.get("lead", 0) + second.get("lead", 0), 20)
 
-    # two unfiltered ports contend for one kind at exactly 50: only one takes
+    # two unfiltered ports contend for one kind at exactly 50: only the first takes
     fx.reset(48, 48)
     place_item_output_pair(fx)
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 50})
@@ -1301,31 +1318,41 @@ def test_item_output_threshold(fx):
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     first = port_state(fx, INPUT_A)["items"]
     second = port_state(fx, OUTPUT)["items"]
-    check("item_threshold.contention-first-port-takes", first.get("copper", 0), 1)
+    check("item_threshold.contention-first-port-takes", first.get("copper", 0), 20)
     check("item_threshold.contention-second-port-idle", second.get("copper", 0), 0)
-    check("item_threshold.contention-core-49", core.get("copper", 0), 49)
+    check("item_threshold.contention-core-30", core.get("copper", 0), 30)
 
-    # at 51 the first move leaves 50, so the second port may also take one;
-    # the stock then falls to 49 and a third port would have to wait
+    # at 70 the first batch leaves 50, still at the gate, so the second port may
+    # also take its 20; the stock then falls to 30 and a third port would wait
     fx.reset(48, 48)
     place_item_output_pair(fx)
-    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 51})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 70})
     fx.tick(1)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
-    check("item_threshold.above-51-first-port", port_state(fx, INPUT_A)["items"].get("copper", 0), 1)
-    check("item_threshold.above-51-second-port", port_state(fx, OUTPUT)["items"].get("copper", 0), 1)
-    check("item_threshold.above-51-core-49", core.get("copper", 0), 49)
+    check("item_threshold.above-70-first-port", port_state(fx, INPUT_A)["items"].get("copper", 0), 20)
+    check("item_threshold.above-70-second-port", port_state(fx, OUTPUT)["items"].get("copper", 0), 20)
+    check("item_threshold.above-70-core-30", core.get("copper", 0), 30)
+
+    # a port that already holds 15 only receives its remaining room of 5
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 15})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 80})
+    fx.tick(1)
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
+    check("item_threshold.room-bound-port", port_state(fx, OUTPUT)["items"].get("copper", 0), 20)
+    check("item_threshold.room-bound-core", core.get("copper", 0), 75)
 
 
 def test_item_output_internal_first(fx):
     """Items: an interior consumer takes the available stock before the output port.
 
     The surge smelter consumes silicon; the silicon smelter produces it. In the
-    first half no production adds stock, so the smelter's one-item feed leaves
-    the core at 49 and the unfiltered port gets nothing. In the second half the
-    producer holds one silicon: the feed still happens first (50 -> 49), the
-    collect step then puts that product into the core (49 -> 50), and only then
-    may the route step hand one item to the port (50 -> 49).
+    first half no production adds stock, so the smelter's feed fills its whole
+    20-item room and leaves the core at 30, below the gate: the unfiltered port
+    gets nothing. In the second half the producer holds one silicon: feed first
+    (50 -> 30), collect then adds that product (30 -> 31), and the route step
+    still cannot cross the 50 gate, so nothing reaches the port.
     """
     fx.reset(48, 48)
     place_item_internal_structure(fx)
@@ -1334,16 +1361,16 @@ def test_item_output_internal_first(fx):
     fx.set(INTERNAL_CORE_ANCHOR[0], INTERNAL_CORE_ANCHOR[1], items={SILICON: 50})
     fx.tick(1)
     core, producer, consumer, port, receiver = item_internal_inventories(fx, "item_internal.no-surplus.tick1")
-    check("item_internal.no-surplus-factory-first", consumer.get(SILICON, 0), 1)
-    check("item_internal.no-surplus-core-after-feed", core.get(SILICON, 0), 49)
+    check("item_internal.no-surplus-factory-first", consumer.get(SILICON, 0), 20)
+    check("item_internal.no-surplus-core-after-feed", core.get(SILICON, 0), 30)
     check("item_internal.no-surplus-producer", producer.get(SILICON, 0), 0)
     check("item_internal.no-surplus-port", port.get(SILICON, 0), 0)
     check("item_internal.no-surplus-receiver", receiver.get(SILICON, 0), 0)
 
     fx.tick(1)
     core, producer, consumer, port, receiver = item_internal_inventories(fx, "item_internal.no-surplus.tick2")
-    check("item_internal.no-surplus-factory-keeps-taking", consumer.get(SILICON, 0), 2)
-    check("item_internal.no-surplus-core-keeps-feeding", core.get(SILICON, 0), 48)
+    check("item_internal.no-surplus-factory-keeps-taking", consumer.get(SILICON, 0), 20)
+    check("item_internal.no-surplus-core-keeps-feeding", core.get(SILICON, 0), 30)
     check("item_internal.no-surplus-port-stays-empty", port.get(SILICON, 0), 0)
     check("item_internal.no-surplus-receiver-stays-empty", receiver.get(SILICON, 0), 0)
     check("item_internal.no-surplus-conserved",
@@ -1359,22 +1386,22 @@ def test_item_output_internal_first(fx):
     fx.set(INTERNAL_PRODUCER[0], INTERNAL_PRODUCER[1], items={SILICON: 1})
     fx.tick(1)
     core, producer, consumer, port, receiver = item_internal_inventories(fx, "item_internal.surplus.tick1")
-    check("item_internal.surplus-factory-first", consumer.get(SILICON, 0), 1)
-    check("item_internal.surplus-core-after-feed-and-collect", core.get(SILICON, 0), 49)
+    check("item_internal.surplus-factory-first", consumer.get(SILICON, 0), 20)
+    check("item_internal.surplus-core-after-feed-and-collect", core.get(SILICON, 0), 31)
     check("item_internal.surplus-producer-drained", producer.get(SILICON, 0), 0)
-    # the port pushes the item on to the container in the same tick
+    # the collected unit only lifts the core to 31, so the port stays empty
     check("item_internal.surplus-port", port.get(SILICON, 0), 0)
-    check("item_internal.surplus-receiver", receiver.get(SILICON, 0), 1)
+    check("item_internal.surplus-receiver", receiver.get(SILICON, 0), 0)
     check("item_internal.surplus-conserved",
           core.get(SILICON, 0) + producer.get(SILICON, 0) + consumer.get(SILICON, 0)
           + port.get(SILICON, 0) + receiver.get(SILICON, 0), 51)
 
     fx.tick(1)
     core, producer, consumer, port, receiver = item_internal_inventories(fx, "item_internal.surplus.tick2")
-    check("item_internal.surplus-factory-keeps-taking", consumer.get(SILICON, 0), 2)
-    check("item_internal.surplus-core-keeps-feeding", core.get(SILICON, 0), 48)
+    check("item_internal.surplus-factory-keeps-taking", consumer.get(SILICON, 0), 20)
+    check("item_internal.surplus-core-keeps-feeding", core.get(SILICON, 0), 31)
     check("item_internal.surplus-port-remains-empty", port.get(SILICON, 0), 0)
-    check("item_internal.surplus-receiver-keeps", receiver.get(SILICON, 0), 1)
+    check("item_internal.surplus-receiver-keeps", receiver.get(SILICON, 0), 0)
     check("item_internal.surplus-conserved-later",
           core.get(SILICON, 0) + producer.get(SILICON, 0) + consumer.get(SILICON, 0)
           + port.get(SILICON, 0) + receiver.get(SILICON, 0), 51)
@@ -1383,11 +1410,10 @@ def test_item_output_internal_first(fx):
 def test_item_output_port_stock_below_threshold(fx):
     """Items: a port's own stock keeps pushing while the core is below the gate.
 
-    The port starts with its full 20 copper and the core with 49. Ten ticks push half the
-    port's stock to the adjacent container at the old one-per-tick rate without
-    any help from the core. Raising the core to 50 then lets one new item in;
-    the port pushes it on to the container in the same tick and the core is 49
-    again.
+    The port starts with its full 20 copper and the core with 49. One tick
+    pushes the whole port stock to the adjacent container without any help from
+    the core. Raising the core to 50 then lets the port's whole 20-item room in;
+    the port pushes that on to the container and the core is 30, below the gate.
     """
     fx.reset(48, 48)
     place_bare(fx)
@@ -1397,12 +1423,12 @@ def test_item_output_port_stock_below_threshold(fx):
 
     fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 20})
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 49})
-    fx.tick(10)
+    fx.tick(1)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     out = port_state(fx, OUTPUT)["items"]
     receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
-    check("item_port_stock.pushed-while-core-below", receiver.get("copper", 0), 10)
-    check("item_port_stock.port-kept", out.get("copper", 0), 10)
+    check("item_port_stock.pushed-while-core-below", receiver.get("copper", 0), 20)
+    check("item_port_stock.port-kept", out.get("copper", 0), 0)
     check("item_port_stock.core-not-sent", core.get("copper", 0), 49)
 
     fx.tick(10)
@@ -1418,17 +1444,17 @@ def test_item_output_port_stock_below_threshold(fx):
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     out = port_state(fx, OUTPUT)["items"]
     receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
-    check("item_port_stock.core-resumes-at-gate", core.get("copper", 0), 49)
+    check("item_port_stock.core-resumes-at-gate", core.get("copper", 0), 30)
     check("item_port_stock.port-receives-and-pushes-in-tick", out.get("copper", 0), 0)
-    check("item_port_stock.receiver-gets-after-gate", receiver.get("copper", 0), 21)
+    check("item_port_stock.receiver-gets-after-gate", receiver.get("copper", 0), 40)
 
     fx.tick(1)
     core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])["items"]
     out = port_state(fx, OUTPUT)["items"]
     receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
-    check("item_port_stock.core-below-gate-again", core.get("copper", 0), 49)
+    check("item_port_stock.core-below-gate-again", core.get("copper", 0), 30)
     check("item_port_stock.port-stays-empty", out.get("copper", 0), 0)
-    check("item_port_stock.receiver-stays", receiver.get("copper", 0), 21)
+    check("item_port_stock.receiver-stays", receiver.get("copper", 0), 40)
 
 
 def test_item_output_core_full_and_blocked_recovery(fx):
@@ -1436,8 +1462,9 @@ def test_item_output_core_full_and_blocked_recovery(fx):
 
     A full container refuses both kinds, so the 100-per-kind core fills the
     20-per-kind port and keeps 80. Draining the container lets the port push
-    again; the core refills it only while the core holds at least 50, stopping
-    at 49. Each kind conserves its 100 after the external drain.
+    again; under #48 batching each refill is a 20-item batch while the core is
+    at least 50, so the initial port stock plus batches take the core 80 -> 60
+    -> 40. Each kind conserves its 100 after the external drain.
     """
     fx.reset(48, 48)
     place_bare(fx)
@@ -1471,9 +1498,9 @@ def test_item_output_core_full_and_blocked_recovery(fx):
     out = port_state(fx, OUTPUT)["items"]
     receiver = fx.building(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1])["items"]
     for item in ("copper", "lead"):
-        check(f"item_core_full.{item}-recovered-receiver", receiver.get(item, 0), 51)
+        check(f"item_core_full.{item}-recovered-receiver", receiver.get(item, 0), 60)
         check(f"item_core_full.{item}-recovered-port-empty", out.get(item, 0), 0)
-        check(f"item_core_full.{item}-recovered-core-49", core.get(item, 0), 49)
+        check(f"item_core_full.{item}-recovered-core-40", core.get(item, 0), 40)
         check(f"item_core_full.{item}-recovered-conserved",
               receiver.get(item, 0) + out.get(item, 0) + core.get(item, 0), 100)
 
@@ -1617,17 +1644,18 @@ def test_item_input_cap_refill_boundary(fx):
 
 
 def test_item_input_cap_output_gate(fx):
-    """The 50 gate still sends one item first; input cannot then refill to 50.
+    """The 50 gate sends a whole 20-item batch first; input cannot then refill to 50.
 
     With the core at 50 and the input port holding 5, the deposit step refuses
-    because the live stock is not below 49. The unchanged route step moves one
-    item to the unfiltered port, which pushes it to the container in the same
-    tick. The core is then at 49, where every later deposit refuses and the
-    route step sends nothing more: only that first output ever arrives.
+    because the live stock is not below 49. The route step fills the unfiltered
+    port's 20-item room, which pushes it to the container in the same tick, and
+    the core drops to 30. On the next tick the deposit step may refill it only
+    to 49 (the 5 port items all fit), so the core stays below the 50 gate and
+    nothing more is sent.
 
     A copper stock stuck at 49 does not block lead in the same port. Lead starts
-    at 0 and reaches 49, one item per tick, while copper and its 5 port items
-    stay put on the input side.
+    at 0 and reaches 49 in one tick, while copper and its 5 port items stay put
+    on the input side.
     """
     fx.reset(48, 48)
     place_input_cap_structure(fx)
@@ -1636,17 +1664,17 @@ def test_item_input_cap_output_gate(fx):
     fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 5})
     fx.tick(1)
     core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-50-first-tick")
-    check("item_input_cap.at-50-first-tick-core-49", core.get("copper", 0), INPUT_CAP)
+    check("item_input_cap.at-50-first-tick-core-30", core.get("copper", 0), 30)
     check("item_input_cap.at-50-first-tick-input-kept", a.get("copper", 0), 5)
     check("item_input_cap.at-50-first-tick-port-empty", out.get("copper", 0), 0)
-    check("item_input_cap.at-50-first-tick-receiver-1", receiver.get("copper", 0), 1)
+    check("item_input_cap.at-50-first-tick-receiver-20", receiver.get("copper", 0), 20)
 
     fx.tick(10)
     core, a, b, out, receiver, _ = input_cap_inventory(fx, "item_input_cap.at-50-later")
-    check("item_input_cap.at-50-later-core-49", core.get("copper", 0), INPUT_CAP)
-    check("item_input_cap.at-50-later-input-kept", a.get("copper", 0), 5)
+    check("item_input_cap.at-50-later-core-35", core.get("copper", 0), 35)
+    check("item_input_cap.at-50-later-input-drained", a.get("copper", 0), 0)
     check("item_input_cap.at-50-later-port-empty", out.get("copper", 0), 0)
-    check("item_input_cap.at-50-later-receiver-1", receiver.get("copper", 0), 1)
+    check("item_input_cap.at-50-later-receiver-20", receiver.get("copper", 0), 20)
     check("item_input_cap.at-50-conserved",
           core.get("copper", 0) + a.get("copper", 0) + b.get("copper", 0)
           + out.get("copper", 0) + receiver.get("copper", 0), 55)
@@ -1727,15 +1755,16 @@ def test_item_input_cap_internal_consumer(fx):
 
 
 def test_item_input_cap_factory_collection(fx):
-    """Factory products still cross the old collection path and reach 50 and output.
+    """Factory products still cross the collection path, reach 50 and leave in a batch.
 
     A real separator craft with the fixed seed produces its first lead after 35
     ticks. The core floor is 49 lead and the item input port holds 5 lead: the
     deposit and route steps both stay still. When the separator's lead is
-    collected the core rises to 50, the unchanged route step sends one lead to
-    the unfiltered output port, and the port pushes it to the adjacent container.
-    The core is back at 49 and the input port still holds its 5: the input ceiling
-    did not cap factory collection, and all 55 lead is conserved.
+    collected the core rises to 50, the route step fills the unfiltered port's
+    20-item room and the port pushes it to the adjacent container. The core is
+    at 30, and on the following tick the input port's 5 lead move in because the
+    core is below 49, bringing it to 35. The input ceiling did not cap factory
+    collection, and all 55 lead is conserved.
     """
     fx.reset(48, 48)
     place_factory_structure(fx, SEPARATOR_ANCHOR, SEPARATOR, output=True)
@@ -1762,10 +1791,10 @@ def test_item_input_cap_factory_collection(fx):
     core, a, b, out, receiver, factory = input_cap_inventory(
         fx, "item_input_cap.factory-output", SEPARATOR_ANCHOR
     )
-    check("item_input_cap.factory-output-collected-core-49", core.get("lead", 0), INPUT_CAP)
+    check("item_input_cap.factory-output-collected-core-30", core.get("lead", 0), 30)
     check("item_input_cap.factory-output-input-kept-5", a.get("lead", 0), 5)
     check("item_input_cap.factory-output-port-empty", out.get("lead", 0), 0)
-    check("item_input_cap.factory-output-receiver-one", receiver.get("lead", 0), 1)
+    check("item_input_cap.factory-output-receiver-20", receiver.get("lead", 0), 20)
     check("item_input_cap.factory-output-factory-empty", factory.get("lead", 0), 0)
     check("item_input_cap.factory-output-conserved",
           core.get("lead", 0) + a.get("lead", 0) + b.get("lead", 0) + factory.get("lead", 0)
@@ -1775,8 +1804,149 @@ def test_item_input_cap_factory_collection(fx):
     core, a, b, out, receiver, factory = input_cap_inventory(
         fx, "item_input_cap.factory-output-stays", SEPARATOR_ANCHOR
     )
-    check("item_input_cap.factory-output-stays-core-49", core.get("lead", 0), INPUT_CAP)
-    check("item_input_cap.factory-output-stays-input-5", a.get("lead", 0), 5)
-    check("item_input_cap.factory-output-stays-receiver-1", receiver.get("lead", 0), 1)
+    check("item_input_cap.factory-output-stays-core-35", core.get("lead", 0), 35)
+    check("item_input_cap.factory-output-stays-input-0", a.get("lead", 0), 0)
+    check("item_input_cap.factory-output-stays-receiver-20", receiver.get("lead", 0), 20)
     check("item_input_cap.factory-output-stays-port-empty", out.get("lead", 0), 0)
     check("item_input_cap.factory-output-stays-factory-empty", factory.get("lead", 0), 0)
+
+
+# ---------------------------------------------------------------------------
+# #48: no fixed per-tick throughput. Every leg moves the whole amount allowed
+# by the live source stock, target room, acceptance/filter and team in one tick.
+# ---------------------------------------------------------------------------
+
+
+def test_item_batch_each_path(fx):
+    """#48: every item leg moves more than the old one-item cap in a single tick."""
+    # input port -> core: a full 20-item port moves in one tick
+    fx.reset(48, 48)
+    for dx in range(SIZE):
+        for dy in range(SIZE):
+            if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                fx.place(ORIGIN[0] + dx, ORIGIN[1] + dy, SHELL)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(INPUT_A[0], INPUT_A[1], ITEM_INPUT)
+    fx.tick(1)
+    check("item_batch.input-formed", core_state(fx)["formed"], True)
+    fx.set(INPUT_A[0], INPUT_A[1], items={"copper": 20})
+    fx.tick(1)
+    check("item_batch.input-core-20", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 20)
+    check("item_batch.input-port-empty", port_state(fx, INPUT_A)["itemsTotal"], 0)
+
+    # core -> interior factory: the smelter's whole 20-item room in one tick
+    fx.reset(48, 48)
+    place_and_scan(fx, output=False)
+    check("item_batch.feed-formed", core_state(fx)["formed"], True)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 100})
+    fx.tick(1)
+    check("item_batch.feed-factory-20", held(fx, SMELTER_ANCHOR, "copper"), 20)
+    check("item_batch.feed-core-80", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 80)
+
+    # interior factory -> core: all ten produced items, not one
+    fx.reset(48, 48)
+    place_and_scan(fx, output=False)
+    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], items={"surge-alloy": 10})
+    fx.tick(1)
+    check("item_batch.collect-core-10", fx.building(*CORE_ANCHOR)["items"].get("surge-alloy", 0), 10)
+    check("item_batch.collect-factory-empty", held(fx, SMELTER_ANCHOR, "surge-alloy"), 0)
+
+    # core -> output port: from the 50 gate an empty port takes its 20-item room
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 70})
+    fx.tick(1)
+    check("item_batch.route-port-20", port_state(fx, OUTPUT)["items"].get("copper", 0), 20)
+    check("item_batch.route-core-50", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 50)
+
+    # output port -> neighbour: the whole cached stock leaves in one tick
+    fx.reset(48, 48)
+    place_bare(fx)
+    fx.place(CONTAINER_ANCHOR[0], CONTAINER_ANCHOR[1], CONTAINER)
+    fx.tick(1)
+    fx.set(OUTPUT[0], OUTPUT[1], items={"copper": 20})
+    fx.tick(1)
+    check("item_batch.push-container-20", held(fx, CONTAINER_ANCHOR, "copper"), 20)
+    check("item_batch.push-port-empty", port_state(fx, OUTPUT)["itemsTotal"], 0)
+
+
+def place_two_smelter_structure(fx):
+    """12x12 frame, one core and two interior surge-smelters (20 items of each kind)."""
+    for dx in range(SUPPLY_SIZE):
+        for dy in range(SUPPLY_SIZE):
+            if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
+                fx.place(SUPPLY_ORIGIN[0] + dx, SUPPLY_ORIGIN[1] + dy, SHELL)
+    fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
+    fx.place(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], SURGE_SMELTER)
+    fx.place(SUPPLY_PRESS_B[0], SUPPLY_PRESS_B[1], SURGE_SMELTER)
+    fx.tick(1)
+
+
+def test_item_feed_fair_batch(fx):
+    """#48: item feeding shares a short stock evenly, keeps remainder order and redistributes."""
+    fx.reset(48, 48)
+    place_two_smelter_structure(fx)
+    check("item_fair.formed", core_state(fx)["formed"], True)
+
+    # not enough for both: 15 splits 8/7 in fixed tile order, nothing goes to the first alone
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 15})
+    fx.tick(1)
+    a, b = held(fx, SUPPLY_PRESS_A, "copper"), held(fx, SUPPLY_PRESS_B, "copper")
+    print(f"OBS item_fair.short a={a} b={b}")
+    check("item_fair.short-first-remainder", a, 8)
+    check("item_fair.short-second", b, 7)
+    check("item_fair.short-core-empty", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 0)
+    check("item_fair.short-conserved", a + b, 15)
+
+    # enough for both: one tick fills both factories to their 20-item room
+    fx.reset(48, 48)
+    place_two_smelter_structure(fx)
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 100})
+    fx.tick(1)
+    a, b = held(fx, SUPPLY_PRESS_A, "copper"), held(fx, SUPPLY_PRESS_B, "copper")
+    check("item_fair.enough-first-full", a, 20)
+    check("item_fair.enough-second-full", b, 20)
+    check("item_fair.enough-core-60", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 60)
+
+    # first factory has only 2 room: its unused share goes to the second (2/8)
+    fx.reset(48, 48)
+    place_two_smelter_structure(fx)
+    fx.set(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], items={"copper": 18})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 10})
+    fx.tick(1)
+    a, b = held(fx, SUPPLY_PRESS_A, "copper"), held(fx, SUPPLY_PRESS_B, "copper")
+    check("item_fair.redistribute-limited", a, 20)
+    check("item_fair.redistribute-unused-share", b, 8)
+    check("item_fair.redistribute-core-empty", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 0)
+
+    # an enemy factory is not a target; its would-be share goes to the same-team one
+    fx.reset(48, 48)
+    place_two_smelter_structure(fx)
+    fx.set(SUPPLY_PRESS_B[0], SUPPLY_PRESS_B[1], fields={"team": "crux"})
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], items={"copper": 10})
+    fx.tick(1)
+    check("item_fair.team-same-receives-all", held(fx, SUPPLY_PRESS_A, "copper"), 10)
+    check("item_fair.team-enemy-receives-none", held(fx, SUPPLY_PRESS_B, "copper"), 0)
+    check("item_fair.team-core-empty", fx.building(*CORE_ANCHOR)["items"].get("copper", 0), 0)
+
+
+def test_item_collect_batch(fx):
+    """#48: a multi-tile press is collected once per building for its whole allowed batch."""
+    fx.reset(48, 48)
+    place_item_supply_structure(fx, factories=(SUPPLY_PRESS_A,))
+    check("item_collect_batch.formed", core_state(fx)["formed"], True)
+
+    fx.set(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], items={GRAPHITE: 7})
+    fx.tick(1)
+    check("item_collect_batch.core-7", held(fx, SUPPLY_CORE_ANCHOR, GRAPHITE), 7)
+    check("item_collect_batch.factory-empty", held(fx, SUPPLY_PRESS_A, GRAPHITE), 0)
+
+    # only 3 room in the core: exactly 3 of the 10 leave the 2x2 press once in the tick
+    fx.set(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], items={GRAPHITE: 10})
+    fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], items={GRAPHITE: 97})
+    fx.tick(1)
+    check("item_collect_batch.room-core-100", held(fx, SUPPLY_CORE_ANCHOR, GRAPHITE), 100)
+    check("item_collect_batch.room-factory-7", held(fx, SUPPLY_PRESS_A, GRAPHITE), 7)
+    fx.tick(1)
+    check("item_collect_batch.full-next-core", held(fx, SUPPLY_CORE_ANCHOR, GRAPHITE), 100)
+    check("item_collect_batch.full-next-factory", held(fx, SUPPLY_PRESS_A, GRAPHITE), 7)

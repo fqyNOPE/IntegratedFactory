@@ -31,8 +31,6 @@ import static mindustry.Vars.*;
 public class FactoryCore extends Block{
     /** Most cores allowed on one map, across every team. */
     public static final int maxPerMap = 8;
-    /** Timer slot for the core's item transfer, one move per {@link FactoryItemRouter#ticksPerItem}. */
-    public final int timerItemTransfer = timers++;
 
     public FactoryCore(String name){
         super(name);
@@ -223,21 +221,18 @@ public class FactoryCore extends Block{
                 //the core is the single cache of the structure, so one tick always
                 //runs the same order: deposit the ports into the cache, feed the
                 //factories from the cache, collect production into the cache, then
-                //drain the cache into the ports. Liquids move every tick (five units
-                //per port per liquid), items on the core's transfer timer (one item
-                //per port per item, one item per factory per item)
-                boolean itemTick = timer(timerItemTransfer, FactoryItemRouter.ticksPerItem);
-
-                if(itemTick) FactoryItemRouter.depositInputs(this);
+                //drain the cache into the ports. Every move takes as much as the
+                //live stock, room and acceptance allow; there is no per-tick cap.
+                FactoryItemRouter.depositInputs(this);
                 FactoryLiquidRouter.depositInputs(this);
 
-                if(itemTick) FactoryItemRouter.feedFactories(this);
+                FactoryItemRouter.feedFactories(this);
                 FactoryLiquidRouter.feedFactories(this);
 
                 FactoryLiquidRouter.collectOutputs(this);
                 FactoryItemRouter.collectOutputs(this);
 
-                if(itemTick) FactoryItemRouter.routeOutputs(this);
+                FactoryItemRouter.routeOutputs(this);
                 FactoryLiquidRouter.routeOutputs(this);
             }
 

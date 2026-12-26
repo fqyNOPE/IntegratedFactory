@@ -308,19 +308,22 @@ def test_shared_frame_vertical(fx):
     check("structure.shared-vertical.bottom-reason", bottom_state["failReason"], NONE)
     check("structure.shared-vertical.bottom-bounds", bounds(bottom_state), (4, 10, 8, 8))
 
-    # A port on the shared band belongs to both rectangles: both cores collect
-    # one copper from the very same port on the next tick.
+    # A port on the shared band belongs to both rectangles: under #48 batching
+    # each core takes its full 49-item input ceiling from the very same port
+    # in one tick, and the two remaining items wait in the port.
     shared = (8, 10)
     fx.place(shared[0], shared[1], ITEM_INPUT)
     fx.tick(1)
     check("structure.shared-port.top-still-formed", core_state(fx, top)["formed"], True)
     check("structure.shared-port.bottom-still-formed", core_state(fx, bottom)["formed"], True)
-    fx.set(shared[0], shared[1], items={"copper": 2})
+    fx.set(shared[0], shared[1], items={"copper": 100})
     fx.tick(1)
     check("structure.shared-port.top-received",
-          fx.building(top[0], top[1])["items"].get("copper", 0), 1)
+          fx.building(top[0], top[1])["items"].get("copper", 0), 49)
     check("structure.shared-port.bottom-received",
-          fx.building(bottom[0], bottom[1])["items"].get("copper", 0), 1)
+          fx.building(bottom[0], bottom[1])["items"].get("copper", 0), 49)
+    check("structure.shared-port.leftover",
+          fx.building(shared[0], shared[1])["items"].get("copper", 0), 2)
 
     # One missing tile of the shared band breaks both rectangles on the next scan.
     fx.remove(6, 10)
@@ -371,12 +374,14 @@ def test_shared_frame_horizontal(fx):
     fx.tick(1)
     check("structure.shared-horizontal.port-left-formed", core_state(fx, left)["formed"], True)
     check("structure.shared-horizontal.port-right-formed", core_state(fx, right)["formed"], True)
-    fx.set(shared[0], shared[1], items={"copper": 2})
+    fx.set(shared[0], shared[1], items={"copper": 100})
     fx.tick(1)
     check("structure.shared-horizontal.port-left-received",
-          fx.building(left[0], left[1])["items"].get("copper", 0), 1)
+          fx.building(left[0], left[1])["items"].get("copper", 0), 49)
     check("structure.shared-horizontal.port-right-received",
-          fx.building(right[0], right[1])["items"].get("copper", 0), 1)
+          fx.building(right[0], right[1])["items"].get("copper", 0), 49)
+    check("structure.shared-horizontal.port-leftover",
+          fx.building(shared[0], shared[1])["items"].get("copper", 0), 2)
 
 
 def test_shared_2x2_shell(fx):
@@ -596,9 +601,9 @@ ITEM_DEMAND = "surge-smelter"   # 3x3, consumes copper/lead/titanium/silicon
 ITEM_SUPPLY = "graphite-press"  # 2x2, produces graphite from coal
 LIQUID_FACTORY = "electrolyzer" # 3x3, consumes water, produces ozone/hydrogen
 # task #35: the core only hands a kind to an output port while it holds half of
-# its per-kind capacity. These stock levels are exactly at that gate, so one
-# move (one item or five liquid) must happen on the same-team tick and none
-# while the port belongs to the enemy team.
+# its per-kind capacity. These stock levels are exactly at that gate, so under
+# #48 batching a full port room (20 items or 50 liquid) moves on the same-team
+# tick and nothing moves while the port belongs to the enemy team.
 ITEM_OUTPUT_STOCK = 50
 LIQUID_OUTPUT_STOCK = 100
 
@@ -648,11 +653,11 @@ def test_team_item_input_to_core(fx):
     _place_team_structure(fx, ports=(((2, 0), ITEM_INPUT),))
     check("structure.team.item-input.base-team", fx.building(*TEAM_ITEM_INPUT)["team"], TEAM)
 
-    # same-team control: one item moves in one tick
+    # same-team control: under #48 the port's whole 10-item stock moves in one tick
     fx.set(*TEAM_ITEM_INPUT, items={COPPER: 10})
     fx.tick(1)
-    check("structure.team.item-input.same-team-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 9)
-    check("structure.team.item-input.same-team-in", _item(fx.building(*TEAM_CORE), COPPER), 1)
+    check("structure.team.item-input.same-team-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 0)
+    check("structure.team.item-input.same-team-in", _item(fx.building(*TEAM_CORE), COPPER), 10)
 
     # switch the port alone to the enemy team without rebuilding it
     fx.set(*TEAM_ITEM_INPUT, items={COPPER: 10})
@@ -667,8 +672,8 @@ def test_team_item_input_to_core(fx):
     # switch back: the very next routing tick moves again
     _switch_team(fx, TEAM_ITEM_INPUT, TEAM)
     fx.tick(1)
-    check("structure.team.item-input.restored-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 9)
-    check("structure.team.item-input.restored-in", _item(fx.building(*TEAM_CORE), COPPER), 1)
+    check("structure.team.item-input.restored-out", _item(fx.building(*TEAM_ITEM_INPUT), COPPER), 0)
+    check("structure.team.item-input.restored-in", _item(fx.building(*TEAM_CORE), COPPER), 10)
 
 
 def test_team_core_to_item_factory(fx):
@@ -680,8 +685,8 @@ def test_team_core_to_item_factory(fx):
     fx.set(*TEAM_ITEM_DEMAND, items={COPPER: 0})
     fx.tick(1)
     check_close("structure.team.item-demand.same-team-power", power(fx, TEAM_ITEM_DEMAND)["status"], 0.0)
-    check("structure.team.item-demand.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
-    check("structure.team.item-demand.same-team-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 1)
+    check("structure.team.item-demand.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), 0)
+    check("structure.team.item-demand.same-team-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 10)
 
     fx.set(*TEAM_CORE, items={COPPER: 10})
     fx.set(*TEAM_ITEM_DEMAND, items={COPPER: 0})
@@ -694,8 +699,8 @@ def test_team_core_to_item_factory(fx):
 
     _switch_team(fx, TEAM_ITEM_DEMAND, TEAM)
     fx.tick(1)
-    check("structure.team.item-demand.restored-out", _item(fx.building(*TEAM_CORE), COPPER), 9)
-    check("structure.team.item-demand.restored-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 1)
+    check("structure.team.item-demand.restored-out", _item(fx.building(*TEAM_CORE), COPPER), 0)
+    check("structure.team.item-demand.restored-in", _item(fx.building(*TEAM_ITEM_DEMAND), COPPER), 10)
 
 
 def test_team_item_factory_to_core(fx):
@@ -706,8 +711,8 @@ def test_team_item_factory_to_core(fx):
     fx.set(*TEAM_ITEM_SUPPLY, items={GRAPHITE: 10})
     fx.set(*TEAM_CORE, items={GRAPHITE: 0})
     fx.tick(1)
-    check("structure.team.item-supply.same-team-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 9)
-    check("structure.team.item-supply.same-team-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 1)
+    check("structure.team.item-supply.same-team-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 0)
+    check("structure.team.item-supply.same-team-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 10)
 
     fx.set(*TEAM_ITEM_SUPPLY, items={GRAPHITE: 10})
     fx.set(*TEAM_CORE, items={GRAPHITE: 0})
@@ -720,8 +725,8 @@ def test_team_item_factory_to_core(fx):
 
     _switch_team(fx, TEAM_ITEM_SUPPLY, TEAM)
     fx.tick(1)
-    check("structure.team.item-supply.restored-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 9)
-    check("structure.team.item-supply.restored-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 1)
+    check("structure.team.item-supply.restored-out", _item(fx.building(*TEAM_ITEM_SUPPLY), GRAPHITE), 0)
+    check("structure.team.item-supply.restored-in", _item(fx.building(*TEAM_CORE), GRAPHITE), 10)
 
 
 def test_team_core_to_item_output(fx):
@@ -731,8 +736,8 @@ def test_team_core_to_item_output(fx):
 
     fx.set(*TEAM_CORE, items={COPPER: ITEM_OUTPUT_STOCK})
     fx.tick(1)
-    check("structure.team.item-output.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 1)
-    check("structure.team.item-output.same-team-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
+    check("structure.team.item-output.same-team-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 20)
+    check("structure.team.item-output.same-team-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 20)
 
     fx.set(*TEAM_CORE, items={COPPER: ITEM_OUTPUT_STOCK})
     fx.set(*TEAM_ITEM_OUTPUT, items={COPPER: 0})
@@ -745,8 +750,8 @@ def test_team_core_to_item_output(fx):
 
     _switch_team(fx, TEAM_ITEM_OUTPUT, TEAM)
     fx.tick(1)
-    check("structure.team.item-output.restored-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 1)
-    check("structure.team.item-output.restored-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 1)
+    check("structure.team.item-output.restored-out", _item(fx.building(*TEAM_CORE), COPPER), ITEM_OUTPUT_STOCK - 20)
+    check("structure.team.item-output.restored-in", _item(fx.building(*TEAM_ITEM_OUTPUT), COPPER), 20)
 
 
 def test_team_liquid_input_to_core(fx):
@@ -756,8 +761,8 @@ def test_team_liquid_input_to_core(fx):
 
     fx.set(*TEAM_LIQUID_INPUT, liquids={WATER: 20})
     fx.tick(1)
-    check_close("structure.team.liquid-input.same-team-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 15.0)
-    check_close("structure.team.liquid-input.same-team-in", _fluid(fx.building(*TEAM_CORE), WATER), 5.0)
+    check_close("structure.team.liquid-input.same-team-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 0.0)
+    check_close("structure.team.liquid-input.same-team-in", _fluid(fx.building(*TEAM_CORE), WATER), 20.0)
 
     fx.set(*TEAM_LIQUID_INPUT, liquids={WATER: 20})
     fx.set(*TEAM_CORE, liquids={WATER: 0})
@@ -770,8 +775,8 @@ def test_team_liquid_input_to_core(fx):
 
     _switch_team(fx, TEAM_LIQUID_INPUT, TEAM)
     fx.tick(1)
-    check_close("structure.team.liquid-input.restored-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 15.0)
-    check_close("structure.team.liquid-input.restored-in", _fluid(fx.building(*TEAM_CORE), WATER), 5.0)
+    check_close("structure.team.liquid-input.restored-out", _fluid(fx.building(*TEAM_LIQUID_INPUT), WATER), 0.0)
+    check_close("structure.team.liquid-input.restored-in", _fluid(fx.building(*TEAM_CORE), WATER), 20.0)
 
 
 def test_team_core_to_liquid_factory(fx):
@@ -783,8 +788,8 @@ def test_team_core_to_liquid_factory(fx):
     fx.set(*TEAM_LIQUID_FACTORY, liquids={WATER: 0})
     fx.tick(1)
     check_close("structure.team.liquid-demand.same-team-power", power(fx, TEAM_LIQUID_FACTORY)["status"], 0.0)
-    check_close("structure.team.liquid-demand.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
-    check_close("structure.team.liquid-demand.same-team-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 5.0)
+    check_close("structure.team.liquid-demand.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER), 0.0)
+    check_close("structure.team.liquid-demand.same-team-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 20.0)
 
     fx.set(*TEAM_CORE, liquids={WATER: 20})
     fx.set(*TEAM_LIQUID_FACTORY, liquids={WATER: 0})
@@ -797,8 +802,8 @@ def test_team_core_to_liquid_factory(fx):
 
     _switch_team(fx, TEAM_LIQUID_FACTORY, TEAM)
     fx.tick(1)
-    check_close("structure.team.liquid-demand.restored-out", _fluid(fx.building(*TEAM_CORE), WATER), 15.0)
-    check_close("structure.team.liquid-demand.restored-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 5.0)
+    check_close("structure.team.liquid-demand.restored-out", _fluid(fx.building(*TEAM_CORE), WATER), 0.0)
+    check_close("structure.team.liquid-demand.restored-in", _fluid(fx.building(*TEAM_LIQUID_FACTORY), WATER), 20.0)
 
 
 def test_team_liquid_factory_to_core(fx):
@@ -809,8 +814,8 @@ def test_team_liquid_factory_to_core(fx):
     fx.set(*TEAM_LIQUID_FACTORY, liquids={OZONE: 10})
     fx.set(*TEAM_CORE, liquids={OZONE: 0})
     fx.tick(1)
-    check_close("structure.team.liquid-supply.same-team-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 5.0)
-    check_close("structure.team.liquid-supply.same-team-in", _fluid(fx.building(*TEAM_CORE), OZONE), 5.0)
+    check_close("structure.team.liquid-supply.same-team-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 0.0)
+    check_close("structure.team.liquid-supply.same-team-in", _fluid(fx.building(*TEAM_CORE), OZONE), 10.0)
 
     fx.set(*TEAM_LIQUID_FACTORY, liquids={OZONE: 10})
     fx.set(*TEAM_CORE, liquids={OZONE: 0})
@@ -823,8 +828,8 @@ def test_team_liquid_factory_to_core(fx):
 
     _switch_team(fx, TEAM_LIQUID_FACTORY, TEAM)
     fx.tick(1)
-    check_close("structure.team.liquid-supply.restored-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 5.0)
-    check_close("structure.team.liquid-supply.restored-in", _fluid(fx.building(*TEAM_CORE), OZONE), 5.0)
+    check_close("structure.team.liquid-supply.restored-out", _fluid(fx.building(*TEAM_LIQUID_FACTORY), OZONE), 0.0)
+    check_close("structure.team.liquid-supply.restored-in", _fluid(fx.building(*TEAM_CORE), OZONE), 10.0)
 
 
 def test_team_core_to_liquid_output(fx):
@@ -836,8 +841,8 @@ def test_team_core_to_liquid_output(fx):
     fx.set(*TEAM_CORE, liquids={WATER: LIQUID_OUTPUT_STOCK})
     fx.tick(1)
     check_close("structure.team.liquid-output.same-team-out", _fluid(fx.building(*TEAM_CORE), WATER),
-                LIQUID_OUTPUT_STOCK - 5.0)
-    check_close("structure.team.liquid-output.same-team-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
+                LIQUID_OUTPUT_STOCK - 50.0)
+    check_close("structure.team.liquid-output.same-team-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 50.0)
 
     fx.set(*TEAM_CORE, liquids={WATER: LIQUID_OUTPUT_STOCK})
     fx.set(*TEAM_LIQUID_OUTPUT, liquids={WATER: 0})
@@ -852,8 +857,8 @@ def test_team_core_to_liquid_output(fx):
     _switch_team(fx, TEAM_LIQUID_OUTPUT, TEAM)
     fx.tick(1)
     check_close("structure.team.liquid-output.restored-out", _fluid(fx.building(*TEAM_CORE), WATER),
-                LIQUID_OUTPUT_STOCK - 5.0)
-    check_close("structure.team.liquid-output.restored-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 5.0)
+                LIQUID_OUTPUT_STOCK - 50.0)
+    check_close("structure.team.liquid-output.restored-in", _fluid(fx.building(*TEAM_LIQUID_OUTPUT), WATER), 50.0)
 
 
 def test_team_power_isolation_preserved(fx):
