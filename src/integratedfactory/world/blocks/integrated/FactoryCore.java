@@ -37,13 +37,9 @@ public class FactoryCore extends Block{
         size = 2;
         destructible = true;
         update = true;
-        //Four-way orientation is functional structure state. Keep the existing
-        //sprite and placement arrow unchanged: rotating a placed core must not
-        //introduce a new visual, only a new facing.
+        //Four-way orientation is functional structure state, so keep the same
+        //rotated sprite and placement/hover arrow behavior as vanilla rotatable blocks.
         rotate = true;
-        rotateDraw = false;
-        rotateDrawEditor = false;
-        drawArrow = false;
 
         hasItems = true;
         //the capacity counts each item kind, not the total: see FactoryItemRouter

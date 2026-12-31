@@ -166,7 +166,7 @@ public final class VisualProbe{
     // smelter's copper slot fills after about ten feeds, so a longer gap leaves
     // the feed direction idle and only the collect direction live.
     private static final int TICK_FX_SEED = 270;
-    private static final int TICK_FX_ON = 290;
+    private static final int TICK_FX_ON = 280;
     private static final int TICK_FX_OFF = 300;
     private static final int TICK_FX_OFF_CLEAN = 420;
     private static final int TICK_BAR_SETUP = 440;
@@ -597,7 +597,16 @@ public final class VisualProbe{
 
     /** Removes the second core, including the whole 2x2 building. */
     private static void removeSecondCore(){
-        Vars.world.tile(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y).remove();
+        int x = DUAL_X + DUAL_SECOND_CORE_X, y = DUAL_Y + DUAL_SECOND_CORE_Y;
+        Vars.world.tile(x, y).remove();
+        //The second core replaced four cells of the top shell band when placed.
+        //Restore all four, otherwise the first core correctly reports FRAME_GAP.
+        Block shell = requireBlock("integrated-factory-integrated-shell");
+        for(int dx = 0; dx < 2; dx++){
+            for(int dy = 0; dy < 2; dy++){
+                place(Vars.world.tiles, x + dx, y + dy, shell);
+            }
+        }
     }
 
     /**
@@ -905,7 +914,6 @@ public final class VisualProbe{
         FactoryCore.FactoryCoreBuild core = fxCore();
         int transfers = countEffects(mindustry.content.Fx.itemTransfer);
         int rays = countEffects(integratedfactory.content.Fx.collectRay);
-
         require(Vars.renderer.enableEffects && transfers > 0 && rays > 0, "transfer-fx-present",
             "effects=" + Vars.renderer.enableEffects + " itemTransfer=" + transfers + " ray=" + rays);
 

@@ -84,7 +84,10 @@ def criteria():
             number="AC-2",
             kind="headless 断言",
             command="python verification/run.py registration",
-            tests=("registration.test_registration",),
+            tests=(
+                "registration.test_registration",
+                "registration.test_core_direction_indicators_match_vanilla",
+            ),
             checks=(
                 "registration.content-errors",
                 *_block_checks("registration.registered-{short}"),
@@ -92,6 +95,8 @@ def criteria():
                 "registration.runtime-name-integrated-shell-large",
                 "registration.short-name-null-integrated-shell-large",
                 "registration.log-errors",
+                "registration.core-direction-rotateDraw",
+                "registration.core-direction-drawArrow",
             ),
         ),
         Criterion(

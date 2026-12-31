@@ -48,3 +48,13 @@ def test_registration(fx):
 
     errors = [line for line in fx.log_lines() if ERROR_PATTERN.search(line)]
     check("registration.log-errors", errors, [])
+
+
+def test_core_direction_indicators_match_vanilla(fx):
+    """The core uses the same rotation and arrow presentation as vanilla conveyors."""
+    core = fx.content(PREFIX + "factory-core")
+    vanilla = fx.content("conveyor")
+    check("registration.vanilla-conveyor-found", vanilla["found"], True)
+
+    for field in ("rotate", "rotateDraw", "rotateDrawEditor", "drawArrow", "quickRotate"):
+        check(f"registration.core-direction-{field}", core.get(field), vanilla.get(field))

@@ -589,6 +589,13 @@ public class HeadlessServer implements ApplicationListener{
         response.put("found", found != null);
         if(found != null){
             response.put("resolved", found.name);
+            if(found instanceof Block block){
+                response.put("rotate", block.rotate);
+                response.put("rotateDraw", block.rotateDraw);
+                response.put("rotateDrawEditor", block.rotateDrawEditor);
+                response.put("drawArrow", block.drawArrow);
+                response.put("quickRotate", block.quickRotate);
+            }
         }
         return response;
     }
