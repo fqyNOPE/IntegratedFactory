@@ -221,3 +221,33 @@ def test_power_laser_insulated(fx):
     check_close("power_laser.press-status", press["status"], 0.0)
     check("power_laser.press-on-core", press["graph"], core["graph"])
     check("power_laser.beam-separate", press["graph"] != beam["graph"], True)
+
+
+def test_power_orientation_rotation(fx):
+    """Turning a core out of its interior cuts the press off; turning it back restores power."""
+    fx.reset(48, 48)
+    place_structure(fx)
+    check("power_rotation.formed", core_state(fx)["formed"], True)
+    fx.tick(5)
+    check("power_rotation.joined-before", power(fx, PRESS_ANCHOR)["graph"],
+          power(fx, CORE_ANCHOR)["graph"])
+    check("power_rotation.powered-before", power(fx, PRESS_ANCHOR)["status"] > 0, True)
+
+    fx.rotate(CORE_ANCHOR[0], CORE_ANCHOR[1], 2)
+    fx.tick(1)
+    state = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1],
+                        fields=("formed", "failReason"))["fields"]
+    check("power_rotation.turned-formed", state["formed"], False)
+    check("power_rotation.turned-reason", state["failReason"], "NOT_FACING_INSIDE")
+    fx.tick(5)
+    check("power_rotation.turned-graph-split",
+          power(fx, PRESS_ANCHOR)["graph"] != power(fx, CORE_ANCHOR)["graph"], True)
+    check_close("power_rotation.turned-stalled", power(fx, PRESS_ANCHOR)["status"], 0.0)
+
+    fx.rotate(CORE_ANCHOR[0], CORE_ANCHOR[1], 0)
+    fx.tick(1)
+    check("power_rotation.restored-formed", core_state(fx)["formed"], True)
+    fx.tick(5)
+    check("power_rotation.restored-joined", power(fx, PRESS_ANCHOR)["graph"],
+          power(fx, CORE_ANCHOR)["graph"])
+    check("power_rotation.restored-powered", power(fx, PRESS_ANCHOR)["status"] > 0, True)

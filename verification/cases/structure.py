@@ -1,11 +1,14 @@
 """Structure scanning, the formed state and team isolation of an integrated factory (tasks #5, #30, #36).
 
-A core is formed when it sits in the two-tile-thick frame of a closed shell
-rectangle 6 to 26 tiles wide and high, with ports and shells allowed on the
-frame and nothing but factories, ports or air in the interior. The game must
-recompute the state on the tick after a tile change, not on a fixed timer, so
-every case places blocks first, then calls ``fx.tick(1)`` and only then reads
-the core state.
+A core is formed when it sits with its whole 2x2 footprint in the
+two-tile-thick frame of a closed shell rectangle 6 to 26 tiles wide and high,
+with ports and shells allowed on the frame and nothing but factories, ports or
+air in the interior, and its four-way arrow side points into that interior.
+Several cores may share one band or one space; only facing candidates own a
+space, and multiple owners of one space all fail. The game must recompute the
+state on the tick after a tile or live-rotation change, not on a fixed timer,
+so every case places blocks first, then calls ``fx.tick(1)`` and only then
+reads the core state.
 
     python verification/run.py structure
 
@@ -54,6 +57,14 @@ FRAME_GAP = "FRAME_GAP"
 MULTIPLE_CORES = "MULTIPLE_CORES"
 INTERIOR_BLOCK = "INTERIOR_BLOCK"
 CORE_OFF_FRAME = "CORE_OFF_FRAME"
+NOT_FACING_INSIDE = "NOT_FACING_INSIDE"
+AMBIGUOUS_SPACE = "AMBIGUOUS_SPACE"
+
+# Mindustry's four-way rotation: 0 east, 1 north, 2 west, 3 south.
+EAST = 0
+NORTH = 1
+WEST = 2
+SOUTH = 3
 
 
 def frame_cells(x, y, width, height):
@@ -220,13 +231,13 @@ def test_interior_shell_fails(fx):
     check("structure.interior-shell.bounds", bounds(state), (4, 4, 8, 8))
 
 
-def test_second_core_stalls_factory(fx):
-    """AC-16: a second core stops the interior factory; removing it restores both.
+def test_interior_second_core_does_not_stall_factory(fx):
+    """A core placed in the interior is not a band member and cannot conflict.
 
     A 10x10 frame leaves a 6x6 interior, which fits a 3x3 press and a 2x2
-    second core without overlap. The press is powered through the core (the
-    generator sits outside the frame), so ``power.status`` is the observable
-    that separates "structure works" from "structure is down".
+    second core without overlap. The interior core is not on the band, so it
+    reports CORE_OFF_FRAME and the first core keeps forming; the press stays
+    powered through the core.
     """
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 10, 10)
@@ -238,39 +249,40 @@ def test_second_core_stalls_factory(fx):
     fx.place(3, 7, GENERATOR)
 
     fx.tick(1)
-    check("structure.second-core-stall.formed-before", core_state(fx, first)["formed"], True)
+    check("structure.second-core-interior.formed-before", core_state(fx, first)["formed"], True)
 
     # the graph update runs on later frames; the press must work before the test
-    # can claim a second core stalls it
+    # adds an interior core that must not disturb it
     fx.tick(5)
-    check("structure.second-core-stall.press-joined",
+    check("structure.second-core-interior.press-joined-before",
           power(fx, press)["graph"], power(fx, first)["graph"])
-    check("structure.second-core-stall.press-powered", power(fx, press)["status"] > 0, True)
+    check("structure.second-core-interior.press-powered-before", power(fx, press)["status"] > 0, True)
 
     fx.place(second[0], second[1], CORE)
     fx.tick(1)
-    check("structure.second-core-stall.first-formed", core_state(fx, first)["formed"], False)
-    check("structure.second-core-stall.first-reason", core_state(fx, first)["failReason"], MULTIPLE_CORES)
-    check("structure.second-core-stall.second-formed", core_state(fx, second)["formed"], False)
-    check("structure.second-core-stall.second-reason", core_state(fx, second)["failReason"], MULTIPLE_CORES)
+    check("structure.second-core-interior.first-formed", core_state(fx, first)["formed"], True)
+    check("structure.second-core-interior.first-reason", core_state(fx, first)["failReason"], NONE)
+    check("structure.second-core-interior.second-formed", core_state(fx, second)["formed"], False)
+    check("structure.second-core-interior.second-reason",
+          core_state(fx, second)["failReason"], CORE_OFF_FRAME)
 
-    # the whole structure is down, so the press loses the core's graph and power
+    # the first core is still the sole manager, so the press keeps its power
     fx.tick(5)
-    check("structure.second-core-stall.press-graph-split",
-          power(fx, press)["graph"] != power(fx, first)["graph"], True)
-    check_close("structure.second-core-stall.press-stalled", power(fx, press)["status"], 0.0)
+    check("structure.second-core-interior.press-joined",
+          power(fx, press)["graph"], power(fx, first)["graph"])
+    check("structure.second-core-interior.press-powered", power(fx, press)["status"] > 0, True)
 
     fx.remove(second[0], second[1])
     fx.tick(1)
-    check("structure.second-core-stall.recovered", core_state(fx, first)["formed"], True)
+    check("structure.second-core-interior.recovered", core_state(fx, first)["formed"], True)
     recovered = core_state(fx, first)
-    check("structure.second-core-stall.recovered-reason", recovered["failReason"], NONE)
-    check("structure.second-core-stall.recovered-bounds", bounds(recovered), (4, 4, 10, 10))
+    check("structure.second-core-interior.recovered-reason", recovered["failReason"], NONE)
+    check("structure.second-core-interior.recovered-bounds", bounds(recovered), (4, 4, 10, 10))
 
     fx.tick(5)
-    check("structure.second-core-stall.press-rejoined",
+    check("structure.second-core-interior.press-rejoined",
           power(fx, press)["graph"], power(fx, first)["graph"])
-    check("structure.second-core-stall.press-restored", power(fx, press)["status"] > 0, True)
+    check("structure.second-core-interior.press-restored", power(fx, press)["status"] > 0, True)
 
 
 def power(fx, anchor):
@@ -356,8 +368,9 @@ def test_shared_frame_horizontal(fx):
     place_frame(fx, 10, 4, 8, 8)
     left = (4, 7)
     right = (14, 4)
-    fx.place(left[0], left[1], CORE)
-    fx.place(right[0], right[1], CORE)
+    fx.place(left[0], left[1], CORE, rotation=EAST)
+    # the right core sits in the bottom band, so its arrow must point north
+    fx.place(right[0], right[1], CORE, rotation=NORTH)
     fx.tick(1)
 
     left_state = core_state(fx, left)
@@ -471,7 +484,7 @@ def test_2x2_shell_insulates_power(fx):
 
 
 def test_multiple_cores_in_one_rectangle(fx):
-    """Two cores in one closed rectangle both fail with MULTIPLE_CORES until one is removed."""
+    """An interior core is not a band member and does not conflict with the manager."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 10, 10)
     first = (4, 7)
@@ -484,11 +497,14 @@ def test_multiple_cores_in_one_rectangle(fx):
 
     fx.place(second[0], second[1], CORE)
     fx.tick(1)
-    for label, anchor in (("first", first), ("second", second)):
-        state = core_state(fx, anchor)
-        check(f"structure.multi-core.{label}-formed", state["formed"], False)
-        check(f"structure.multi-core.{label}-reason", state["failReason"], MULTIPLE_CORES)
-        check(f"structure.multi-core.{label}-bounds", bounds(state), (4, 4, 10, 10))
+    first_state = core_state(fx, first)
+    check("structure.multi-core.first-formed", first_state["formed"], True)
+    check("structure.multi-core.first-reason", first_state["failReason"], NONE)
+    check("structure.multi-core.first-bounds", bounds(first_state), (4, 4, 10, 10))
+    second_state = core_state(fx, second)
+    check("structure.multi-core.second-formed", second_state["formed"], False)
+    check("structure.multi-core.second-reason", second_state["failReason"], CORE_OFF_FRAME)
+    check("structure.multi-core.second-bounds", bounds(second_state), (4, 4, 10, 10))
 
     fx.remove(second[0], second[1])
     fx.tick(1)
@@ -499,19 +515,19 @@ def test_multiple_cores_in_one_rectangle(fx):
 
 
 def test_two_band_cores_in_one_rectangle(fx):
-    """Both cores sitting fully in one rectangle's band still invalidate the rectangle."""
+    """Two cores in one band both facing the same interior invalidate the rectangle."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 8, 8)
     lower = (6, 4)   # footprint x6..7, y4..5: the whole 2x2 lies in the bottom band
     upper = (6, 10)  # footprint x6..7, y10..11: the whole 2x2 lies in the top band
-    fx.place(lower[0], lower[1], CORE)
+    fx.place(lower[0], lower[1], CORE, rotation=NORTH)
     fx.tick(1)
     state = core_state(fx, lower)
     check("structure.two-band-cores.single-formed", state["formed"], True)
     check("structure.two-band-cores.single-reason", state["failReason"], NONE)
     check("structure.two-band-cores.single-bounds", bounds(state), (4, 4, 8, 8))
 
-    fx.place(upper[0], upper[1], CORE)
+    fx.place(upper[0], upper[1], CORE, rotation=SOUTH)
     fx.tick(1)
     for label, anchor in (("lower", lower), ("upper", upper)):
         state = core_state(fx, anchor)
@@ -532,7 +548,7 @@ def test_two_band_cores_in_one_rectangle(fx):
 
 
 def test_partially_overlapping_core_counts(fx):
-    """A core with only one tile inside a rectangle still makes that rectangle multi-core."""
+    """A core crossing the band boundary is not a band member, so it cannot manage or conflict."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 10, 10)
     first = (4, 7)
@@ -543,11 +559,12 @@ def test_partially_overlapping_core_counts(fx):
 
     fx.place(partial[0], partial[1], CORE)
     fx.tick(1)
-    for label, anchor in (("first", first), ("partial", partial)):
-        state = core_state(fx, anchor)
-        check(f"structure.partial-core.{label}-formed", state["formed"], False)
-        check(f"structure.partial-core.{label}-reason", state["failReason"], MULTIPLE_CORES)
+    check("structure.partial-core.first-formed", core_state(fx, first)["formed"], True)
+    check("structure.partial-core.first-reason", core_state(fx, first)["failReason"], NONE)
     check("structure.partial-core.first-bounds", bounds(core_state(fx, first)), (4, 4, 10, 10))
+    check("structure.partial-core.partial-formed", core_state(fx, partial)["formed"], False)
+    check("structure.partial-core.partial-reason",
+          core_state(fx, partial)["failReason"], FRAME_GAP)
 
     fx.remove(partial[0], partial[1])
     # removing that core also vacated the two right-band tiles it had replaced
@@ -561,7 +578,7 @@ def test_partially_overlapping_core_counts(fx):
 
 
 def test_shared_rectangle_isolated_from_other_multi_core(fx):
-    """A neighbouring rectangle with two cores does not invalidate a valid shared-frame factory."""
+    """Interior cores in a neighbouring rectangle do not invalidate a shared-frame factory."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 8, 8)
     place_frame(fx, 4, 10, 8, 8)
@@ -580,7 +597,7 @@ def test_shared_rectangle_isolated_from_other_multi_core(fx):
     for label, anchor in (("first", bottom_first), ("second", bottom_second)):
         state = core_state(fx, anchor)
         check(f"structure.shared-isolation.bottom-{label}-formed", state["formed"], False)
-        check(f"structure.shared-isolation.bottom-{label}-reason", state["failReason"], MULTIPLE_CORES)
+        check(f"structure.shared-isolation.bottom-{label}-reason", state["failReason"], CORE_OFF_FRAME)
         check(f"structure.shared-isolation.bottom-{label}-bounds", bounds(state), (4, 10, 8, 8))
 
 
@@ -906,7 +923,8 @@ def test_invalidation_formed_read_box(fx):
     # 16x16 frame x32..47, y32..47; core anchor (36,32) -> box x10..62, y6..58 (all on-map)
     place_frame(fx, 32, 32, 16, 16)
     anchor = (36, 32)
-    fx.place(anchor[0], anchor[1], CORE)
+    # the anchor sits in the bottom band; its arrow must point north into the interior
+    fx.place(anchor[0], anchor[1], CORE, rotation=NORTH)
     fx.tick(1)
 
     state = core_probe(fx, anchor)
@@ -1056,8 +1074,8 @@ def test_invalidation_shared_read_boxes(fx):
     place_frame(fx, 4, 4, 8, 8)
     place_frame(fx, 10, 4, 8, 8)
     left, right = (4, 7), (14, 4)
-    fx.place(left[0], left[1], CORE)
-    fx.place(right[0], right[1], CORE)
+    fx.place(left[0], left[1], CORE, rotation=EAST)
+    fx.place(right[0], right[1], CORE, rotation=NORTH)
     fx.tick(1)
     for label, anchor in (("left", left), ("right", right)):
         state = core_probe(fx, anchor)
@@ -1315,7 +1333,8 @@ def build_shared_row(fx, count):
         place_frame(fx, SHARED_X0 + 6 * i, SHARED_Y0, 8, 8)
     for i in range(count):
         anchor = (SHARED_X0 + 6 * i + 2, SHARED_Y0)
-        fx.place(anchor[0], anchor[1], CORE)
+        # every core sits in its rectangle's bottom band and faces north into it
+        fx.place(anchor[0], anchor[1], CORE, rotation=NORTH)
         anchors.append(anchor)
     return anchors
 
@@ -1959,3 +1978,303 @@ def test_core_limit_reset_counts_only_current_map(fx):
     fx.reset(64, 32)
     check("core-limit.reset.second-switch-old-gone", len(cores_at(fx, [(8, 8), (12, 8)])), 0)
     check("core-limit.reset.second-switch-valid", fx.can_place(16, 8, CORE), True)
+
+
+# ---------------------------------------------------------------------------
+# Four-way orientation, spatial ownership and in-place rotation (task #64)
+# ---------------------------------------------------------------------------
+
+
+def test_orientation_requires_arrow_inside(fx):
+    """Only the core whose two arrow-side tiles both lie in the interior may form."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    anchor = (4, 7)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.orientation.left-formed", state["formed"], True)
+    check("structure.orientation.left-reason", state["failReason"], NONE)
+    check("structure.orientation.left-bounds", bounds(state), (4, 4, 8, 8))
+
+    for rotation in (WEST, NORTH, SOUTH):
+        fx.rotate(anchor[0], anchor[1], rotation)
+        fx.tick(1)
+        state = core_state(fx, anchor)
+        check(f"structure.orientation.left-{rotation}-formed", state["formed"], False)
+        check(f"structure.orientation.left-{rotation}-reason",
+              state["failReason"], NOT_FACING_INSIDE)
+        check(f"structure.orientation.left-{rotation}-bounds", bounds(state), (4, 4, 8, 8))
+
+    fx.rotate(anchor[0], anchor[1], EAST)
+    fx.tick(1)
+    check("structure.orientation.left-restored", core_state(fx, anchor)["formed"], True)
+
+    # A bottom-band core faces the interior only when its arrow points north.
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    bottom = (6, 4)
+    fx.place(bottom[0], bottom[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.orientation.bottom-east-not-formed",
+          core_state(fx, bottom)["formed"], False)
+    check("structure.orientation.bottom-east-reason",
+          core_state(fx, bottom)["failReason"], NOT_FACING_INSIDE)
+    fx.rotate(bottom[0], bottom[1], NORTH)
+    fx.tick(1)
+    state = core_state(fx, bottom)
+    check("structure.orientation.bottom-north-formed", state["formed"], True)
+    check("structure.orientation.bottom-north-reason", state["failReason"], NONE)
+    check("structure.orientation.bottom-north-bounds", bounds(state), (4, 4, 8, 8))
+    for rotation in (WEST, SOUTH):
+        fx.rotate(bottom[0], bottom[1], rotation)
+        fx.tick(1)
+        check(f"structure.orientation.bottom-{rotation}-reason",
+              core_state(fx, bottom)["failReason"], NOT_FACING_INSIDE)
+
+    # A corner core can never have both arrow-side tiles in the interior.
+    for rotation in (EAST, NORTH, WEST, SOUTH):
+        fx.reset(48, 48)
+        place_frame(fx, 4, 4, 8, 8)
+        fx.place(4, 4, CORE, rotation=rotation)
+        fx.tick(1)
+        state = core_state(fx, (4, 4))
+        check(f"structure.orientation.corner-{rotation}-formed", state["formed"], False)
+        check(f"structure.orientation.corner-{rotation}-reason",
+              state["failReason"], NOT_FACING_INSIDE)
+
+    # A rotated core placed through the normal player path still places and forms.
+    fx.reset(48, 48)
+    place_frame_except_core(fx, 4, 4, 8, 8, (6, 4))
+    check("structure.orientation.placement-valid", fx.can_place(6, 4, CORE, rotation=NORTH), True)
+    placed = fx.begin_place(6, 4, CORE, rotation=NORTH, finish=True)
+    check("structure.orientation.placement-started", placed["started"], True)
+    check("structure.orientation.placement-finished", placed.get("finished"), True)
+    fx.tick(1)
+    check("structure.orientation.placement-formed", core_state(fx, (6, 4))["formed"], True)
+
+
+def test_partial_arrow_side_still_fails(fx):
+    """A core fully in the band fails when only one arrow-side tile is interior."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    edge = (5, 10)  # full 2x2 in the top band; facing south reaches (5,9) band and (6,9) interior
+    fx.place(edge[0], edge[1], CORE, rotation=SOUTH)
+    fx.tick(1)
+    state = core_state(fx, edge)
+    check("structure.orientation.partial-edge-formed", state["formed"], False)
+    check("structure.orientation.partial-edge-reason",
+          state["failReason"], NOT_FACING_INSIDE)
+    check("structure.orientation.partial-edge-bounds", bounds(state), (4, 4, 8, 8))
+
+
+def test_band_core_rotation_conflicts(fx):
+    """Two cores facing the same space conflict; rotating or removing one changes the owner."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    lower = (6, 4)
+    upper = (6, 10)
+    fx.place(lower[0], lower[1], CORE, rotation=NORTH)
+    fx.tick(1)
+    state = core_state(fx, lower)
+    check("structure.rotation-conflict.single-formed", state["formed"], True)
+    check("structure.rotation-conflict.single-reason", state["failReason"], NONE)
+    check("structure.rotation-conflict.single-bounds", bounds(state), (4, 4, 8, 8))
+
+    fx.place(upper[0], upper[1], CORE, rotation=SOUTH)
+    fx.tick(1)
+    for label, anchor in (("lower", lower), ("upper", upper)):
+        state = core_state(fx, anchor)
+        check(f"structure.rotation-conflict.{label}-formed", state["formed"], False)
+        check(f"structure.rotation-conflict.{label}-reason", state["failReason"], MULTIPLE_CORES)
+        check(f"structure.rotation-conflict.{label}-bounds", bounds(state), (4, 4, 8, 8))
+
+    # Rotating the upper core along its band removes it from the space's owners.
+    fx.rotate(upper[0], upper[1], EAST)
+    fx.tick(1)
+    state = core_state(fx, lower)
+    check("structure.rotation-conflict.lower-after-upper-turn-formed", state["formed"], True)
+    check("structure.rotation-conflict.lower-after-upper-turn-reason", state["failReason"], NONE)
+    check("structure.rotation-conflict.lower-after-upper-turn-bounds", bounds(state), (4, 4, 8, 8))
+    state = core_state(fx, upper)
+    check("structure.rotation-conflict.upper-turn-formed", state["formed"], False)
+    check("structure.rotation-conflict.upper-turn-reason",
+          state["failReason"], NOT_FACING_INSIDE)
+
+    # Turning it back makes both fail again on the normal check.
+    fx.rotate(upper[0], upper[1], SOUTH)
+    fx.tick(1)
+    for label, anchor in (("lower", lower), ("upper", upper)):
+        state = core_state(fx, anchor)
+        check(f"structure.rotation-conflict.{label}-again-formed", state["formed"], False)
+        check(f"structure.rotation-conflict.{label}-again-reason",
+              state["failReason"], MULTIPLE_CORES)
+
+    # Rotating the lower core away leaves the upper one as the sole manager.
+    fx.rotate(lower[0], lower[1], WEST)
+    fx.tick(1)
+    state = core_state(fx, lower)
+    check("structure.rotation-conflict.lower-turn-formed", state["formed"], False)
+    check("structure.rotation-conflict.lower-turn-reason",
+          state["failReason"], NOT_FACING_INSIDE)
+    state = core_state(fx, upper)
+    check("structure.rotation-conflict.upper-after-lower-turn-formed", state["formed"], True)
+    check("structure.rotation-conflict.upper-after-lower-turn-reason", state["failReason"], NONE)
+    check("structure.rotation-conflict.upper-after-lower-turn-bounds",
+          bounds(state), (4, 4, 8, 8))
+
+    fx.rotate(lower[0], lower[1], NORTH)
+    fx.tick(1)
+    for label, anchor in (("lower", lower), ("upper", upper)):
+        state = core_state(fx, anchor)
+        check(f"structure.rotation-conflict.{label}-both-again-formed", state["formed"], False)
+        check(f"structure.rotation-conflict.{label}-both-again-reason",
+              state["failReason"], MULTIPLE_CORES)
+
+    # Removing one core (and restoring the band cells it occupied) leaves the other forming.
+    fx.remove(upper[0], upper[1])
+    for dx in range(2):
+        for dy in range(2):
+            fx.place(upper[0] + dx, upper[1] + dy, SHELL)
+    fx.tick(1)
+    state = core_state(fx, lower)
+    check("structure.rotation-conflict.removed-formed", state["formed"], True)
+    check("structure.rotation-conflict.removed-reason", state["failReason"], NONE)
+    check("structure.rotation-conflict.removed-bounds", bounds(state), (4, 4, 8, 8))
+
+
+def test_shared_ring_orientation_isolation(fx):
+    """Two spaces sharing a band keep their own bounds, power and inventory when one core turns."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    place_frame(fx, 4, 10, 8, 8)
+    top = (4, 7)
+    bottom = (4, 13)
+    top_press = (8, 7)
+    bottom_press = (8, 13)
+    fx.place(top[0], top[1], CORE, rotation=EAST)
+    fx.place(bottom[0], bottom[1], CORE, rotation=EAST)
+    fx.place(top_press[0], top_press[1], PRESS)
+    fx.place(bottom_press[0], bottom_press[1], PRESS)
+    fx.place(3, 7, GENERATOR)
+    fx.place(3, 13, GENERATOR)
+    fx.tick(1)
+
+    top_state = core_state(fx, top)
+    bottom_state = core_state(fx, bottom)
+    check("structure.ring-isolation.top-formed", top_state["formed"], True)
+    check("structure.ring-isolation.top-reason", top_state["failReason"], NONE)
+    check("structure.ring-isolation.top-bounds", bounds(top_state), (4, 4, 8, 8))
+    check("structure.ring-isolation.bottom-formed", bottom_state["formed"], True)
+    check("structure.ring-isolation.bottom-reason", bottom_state["failReason"], NONE)
+    check("structure.ring-isolation.bottom-bounds", bounds(bottom_state), (4, 10, 8, 8))
+
+    fx.tick(5)
+    check("structure.ring-isolation.top-press-graph",
+          power(fx, top_press)["graph"], power(fx, top)["graph"])
+    check("structure.ring-isolation.bottom-press-graph",
+          power(fx, bottom_press)["graph"], power(fx, bottom)["graph"])
+    check("structure.ring-isolation.top-press-separate",
+          power(fx, top_press)["graph"] != power(fx, bottom)["graph"], True)
+    check("structure.ring-isolation.bottom-press-separate",
+          power(fx, bottom_press)["graph"] != power(fx, top)["graph"], True)
+    check("structure.ring-isolation.top-press-powered", power(fx, top_press)["status"] > 0, True)
+    check("structure.ring-isolation.bottom-press-powered",
+          power(fx, bottom_press)["status"] > 0, True)
+
+    # Each ring has its own item input port on a band cell it does not share.
+    top_port = (8, 4)
+    bottom_port = (8, 16)
+    fx.place(top_port[0], top_port[1], ITEM_INPUT)
+    fx.place(bottom_port[0], bottom_port[1], ITEM_INPUT)
+    fx.tick(1)
+    fx.set(top_port[0], top_port[1], items={"copper": 10})
+    fx.set(bottom_port[0], bottom_port[1], items={"lead": 10})
+    fx.tick(1)
+    top_items = fx.building(top[0], top[1])["items"]
+    bottom_items = fx.building(bottom[0], bottom[1])["items"]
+    check("structure.ring-isolation.top-keeps-copper", top_items.get("copper", 0), 10)
+    check("structure.ring-isolation.top-has-no-lead", top_items.get("lead", 0), 0)
+    check("structure.ring-isolation.bottom-keeps-lead", bottom_items.get("lead", 0), 10)
+    check("structure.ring-isolation.bottom-has-no-copper", bottom_items.get("copper", 0), 0)
+
+    # Turning the top core out invalidates only its own space; the bottom keeps
+    # its bounds, power and routing.
+    fx.rotate(top[0], top[1], WEST)
+    fx.tick(1)
+    top_state = core_state(fx, top)
+    bottom_state = core_state(fx, bottom)
+    check("structure.ring-isolation.top-turned-formed", top_state["formed"], False)
+    check("structure.ring-isolation.top-turned-reason",
+          top_state["failReason"], NOT_FACING_INSIDE)
+    check("structure.ring-isolation.bottom-still-formed", bottom_state["formed"], True)
+    check("structure.ring-isolation.bottom-still-reason", bottom_state["failReason"], NONE)
+    check("structure.ring-isolation.bottom-still-bounds", bounds(bottom_state), (4, 10, 8, 8))
+    fx.tick(5)
+    check("structure.ring-isolation.bottom-still-powered",
+          power(fx, bottom_press)["status"] > 0, True)
+    check("structure.ring-isolation.bottom-still-graph",
+          power(fx, bottom_press)["graph"], power(fx, bottom)["graph"])
+
+    fx.rotate(top[0], top[1], EAST)
+    fx.tick(1)
+    top_state = core_state(fx, top)
+    bottom_state = core_state(fx, bottom)
+    check("structure.ring-isolation.top-restored-formed", top_state["formed"], True)
+    check("structure.ring-isolation.top-restored-bounds", bounds(top_state), (4, 4, 8, 8))
+    check("structure.ring-isolation.bottom-restored-formed", bottom_state["formed"], True)
+    check("structure.ring-isolation.bottom-restored-bounds", bounds(bottom_state), (4, 10, 8, 8))
+
+
+def test_ambiguous_space_decision_is_world_free(fx):
+    """The candidate decision rejects a core facing two rings and excludes it from ownership."""
+    ring_a = [4, 4, 8, 8]
+    ring_b = [4, 4, 10, 10]
+
+    ambiguous = fx.decide_structure([{
+        "legalCount": 2,
+        "preferredLegal": ring_a,
+        "facing": [ring_a, ring_b],
+    }])[0]
+    check("structure.decision.ambiguous-decided", ambiguous["decided"], True)
+    check("structure.decision.ambiguous-formed", ambiguous["formed"], False)
+    check("structure.decision.ambiguous-reason", ambiguous["failReason"], AMBIGUOUS_SPACE)
+
+    # The ambiguous core is not a manager, so it does not make the only manager conflict.
+    results = fx.decide_structure([
+        {"legalCount": 2, "preferredLegal": ring_a, "facing": [ring_a, ring_b]},
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+    ])
+    check("structure.decision.ambiguous-excluded-reason",
+          results[0]["failReason"], AMBIGUOUS_SPACE)
+    check("structure.decision.other-manager-formed", results[1]["formed"], True)
+    check("structure.decision.other-manager-reason", results[1]["failReason"], NONE)
+    check("structure.decision.other-manager-bounds",
+          [results[1]["x"], results[1]["y"], results[1]["width"], results[1]["height"]], ring_a)
+
+    # Two cores facing one space are both rejected.
+    results = fx.decide_structure([
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+    ])
+    for index in range(2):
+        check(f"structure.decision.two-managers-{index}-formed", results[index]["formed"], False)
+        check(f"structure.decision.two-managers-{index}-reason",
+              results[index]["failReason"], MULTIPLE_CORES)
+        check(f"structure.decision.two-managers-{index}-bounds",
+              [results[index]["x"], results[index]["y"],
+               results[index]["width"], results[index]["height"]], ring_a)
+
+    # A single manager forms, and a legal ring with no facing direction is not facing inside.
+    single = fx.decide_structure([
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+    ])[0]
+    check("structure.decision.single-formed", single["formed"], True)
+    check("structure.decision.single-reason", single["failReason"], NONE)
+    not_facing = fx.decide_structure([
+        {"legalCount": 2, "preferredLegal": ring_b, "facing": []},
+    ])[0]
+    check("structure.decision.not-facing-formed", not_facing["formed"], False)
+    check("structure.decision.not-facing-reason", not_facing["failReason"], NOT_FACING_INSIDE)
+    check("structure.decision.not-facing-bounds",
+          [not_facing["x"], not_facing["y"], not_facing["width"], not_facing["height"]], ring_b)

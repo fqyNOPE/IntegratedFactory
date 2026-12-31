@@ -63,6 +63,10 @@ public final class StructureInvalidation{
     /** Incremented on every world load; a new core or a reloaded world has not observed the new value. */
     private static int epoch;
     private static boolean installed;
+    /** Live core buildings whose rotation is polled; runtime only, at most maxPerMap on a valid map. */
+    private static final java.util.IdentityHashMap<Building, Integer> coreRotations =
+        new java.util.IdentityHashMap<>();
+    private static final java.util.ArrayList<Building> coreOrder = new java.util.ArrayList<>();
 
     private StructureInvalidation(){
     }
@@ -101,18 +105,7 @@ public final class StructureInvalidation{
         //after their temporary air reset, so copy the complete final footprint
         //here. Every relevant cell then lands in the same revision and can be
         //found by whichever dependency box contains it.
-        Block placed = tile.block();
-        if(placed.size > 1){
-            int offset = -(placed.size - 1) / 2;
-            for(int dx = 0; dx < placed.size; dx++){
-                for(int dy = 0; dy < placed.size; dy++){
-                    Tile other = Vars.world.tile(tile.x + dx + offset, tile.y + dy + offset);
-                    if(other == null || other.block() != placed || capabilityMask(other) == 0) continue;
-                    mark(other.x, other.y);
-                }
-            }
-        }
-        mark(tile.x, tile.y);
+        markFootprint(tile);
     }
 
     private static void mark(int x, int y){
@@ -141,11 +134,74 @@ public final class StructureInvalidation{
         epoch++;
         FactoryStructure.clearSharedScans();
         pendingMasks.clear();
+        coreRotations.clear();
+        coreOrder.clear();
         gridWidth = 0;
         gridHeight = 0;
         bucketColumns = 0;
         tileRevision = new long[0];
         bucketRevision = new long[0];
+    }
+
+    /**
+     * Remembers a live core's rotation baseline. Existing cores can be rotated
+     * in place without a tile change event, so the update loop polls the small
+     * set of real cores instead of waiting for a callback the game does not
+     * provide. Stale entries are dropped on the next poll or world reload.
+     */
+    static void registerCore(Building core){
+        if(core == null || coreRotations.containsKey(core)) return;
+        coreRotations.put(core, core.rotation);
+        coreOrder.add(core);
+    }
+
+    /**
+     * Detects every live core rotation change since the previous poll and marks
+     * the rotated core's footprint as a relevant change. The shared revision
+     * advances once per changed core, so the normal dependency check refreshes
+     * the rotated core and every core that shares a ring or its ownership with
+     * it on the same tick. There are at most eight valid cores on a map.
+     */
+    static void pollCoreRotations(){
+        for(int i = coreOrder.size() - 1; i >= 0; i--){
+            Building core = coreOrder.get(i);
+            if(core.tile == null || core.tile.build != core
+                || !(core.block instanceof FactoryCore)){
+                coreOrder.remove(i);
+                coreRotations.remove(core);
+                continue;
+            }
+            Integer previous = coreRotations.get(core);
+            if(previous != null && previous != core.rotation){
+                coreRotations.put(core, core.rotation);
+                recordRotation(core);
+            }
+        }
+    }
+
+    /** Records an in-place rotation change at the core's real footprint cells. */
+    private static void recordRotation(Building core){
+        ensureGrid();
+        if(tileRevision.length == 0) return;
+        revision++;
+        FactoryStructure.clearSharedScans();
+        markFootprint(core.tile);
+    }
+
+    /** Marks every cell of a multiblock's final footprint with the current revision. */
+    private static void markFootprint(Tile anchor){
+        Block placed = anchor.block();
+        if(placed.size > 1){
+            int offset = -(placed.size - 1) / 2;
+            for(int dx = 0; dx < placed.size; dx++){
+                for(int dy = 0; dy < placed.size; dy++){
+                    Tile other = Vars.world.tile(anchor.x + dx + offset, anchor.y + dy + offset);
+                    if(other == null || other.block() != placed || capabilityMask(other) == 0) continue;
+                    mark(other.x, other.y);
+                }
+            }
+        }
+        mark(anchor.x, anchor.y);
     }
 
     /** Sizes the grids to the current map, discarding old sums after a resize. */

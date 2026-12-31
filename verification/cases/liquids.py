@@ -667,23 +667,25 @@ def test_headless_bars(fx):
     fx.reset(48, 48)
     place_frame(fx, 16)
     x, y = ORIGIN
-    fx.place(x, y, CORE)
-    fx.place(x - 1, y, POWER_SOURCE)
+    core_x, core_y = x, y + 2
+    # the core sits in the left band and faces east into the interior
+    fx.place(core_x, core_y, CORE, rotation=0)
+    fx.place(x - 1, core_y, POWER_SOURCE)
     fx.place(x + 7, y + 7, "multi-press")
     fx.place(x + 4, y, LIQUID_OUTPUT)
     fx.config(x + 4, y, OZONE, kind="liquid")
-    fx.set(x, y, liquids={SLAG: 200})
+    fx.set(core_x, core_y, liquids={SLAG: 200})
     fx.tick(60)
     fields = ("fxTick", "barRebuilds")
-    start = fx.building(x, y, fields=fields)["fields"]
+    start = fx.building(core_x, core_y, fields=fields)["fields"]
     fx.tick(600)
-    end = fx.building(x, y, fields=fields)["fields"]
+    end = fx.building(core_x, core_y, fields=fields)["fields"]
     print("BARS", {key: end[key] - start[key] for key in fields})
     check("headless.ticks", end["fxTick"] - start["fxTick"], 600)
     check("headless.rebuilds", end["barRebuilds"], 0)
 
     def check_panel(stage, formed=True):
-        state = fx.building(x, y, fields=("formed", "liquidRoles"))["fields"]
+        state = fx.building(core_x, core_y, fields=("formed", "liquidRoles"))["fields"]
         check(f"headless.{stage}.formed", state["formed"], formed)
         check(f"headless.{stage}.no-panel", state["liquidRoles"], None)
 
@@ -696,13 +698,13 @@ def test_headless_bars(fx):
     check_panel("added")
     fx.remove(x + 3, y + 3)
     fx.remove(x + 7, y + 7)
-    fx.set(x, y, liquids={SLAG: 0})
+    fx.set(core_x, core_y, liquids={SLAG: 0})
     fx.tick(1)
     check_panel("removed")
-    fx.set(x, y, liquids={SLAG: 200})
+    fx.set(core_x, core_y, liquids={SLAG: 200})
     fx.tick(1)
     check_panel("stock")
-    fx.set(x, y, liquids={SLAG: 0})
+    fx.set(core_x, core_y, liquids={SLAG: 0})
     fx.tick(1)
     check_panel("empty")
     fx.remove(x + 15, y + 15)

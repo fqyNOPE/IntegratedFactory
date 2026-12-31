@@ -31,8 +31,8 @@ takes two screenshots of that scene, one before and one after the output ports
 get a filter, so both filter states (cross marker and colour icon) are captured.
 
 A fourth structure below the row is the AC-16 scene: one core and a powered
-interior press first, then a second core is added in the interior, which makes
-both cores unformed and cuts the press off the core's power graph. The probe
+interior press first, then a second core is added on the band facing the same
+interior, which makes both cores unformed and cuts the press off the core's power graph. The probe
 asserts that stall, removes the second core and asserts the recovery, taking a
 screenshot of each state. That is the game screenshot AC-16 asks for.
 

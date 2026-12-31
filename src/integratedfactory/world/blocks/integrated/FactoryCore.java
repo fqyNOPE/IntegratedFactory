@@ -37,6 +37,13 @@ public class FactoryCore extends Block{
         size = 2;
         destructible = true;
         update = true;
+        //Four-way orientation is functional structure state. Keep the existing
+        //sprite and placement arrow unchanged: rotating a placed core must not
+        //introduce a new visual, only a new facing.
+        rotate = true;
+        rotateDraw = false;
+        rotateDrawEditor = false;
+        drawArrow = false;
 
         hasItems = true;
         //the capacity counts each item kind, not the total: see FactoryItemRouter
@@ -215,6 +222,13 @@ public class FactoryCore extends Block{
             //one updateTile is one tick; the transfer and ambient windows below
             //compare against this counter, never against the scaled clock
             fxTick++;
+            //An existing core can be rotated in place without any tile change
+            //event, so compare live rotations before the normal dependency check.
+            //The tracker records a change at the rotated core's tile and advances
+            //the shared revision, which makes every affected core rescan on this
+            //same tick regardless of building update order.
+            StructureInvalidation.registerCore(this);
+            StructureInvalidation.pollCoreRotations();
             if(lastChange == -2 || seenEpoch != StructureInvalidation.epoch()
                 || seenWidth != world.width() || seenHeight != world.height()
                 || StructureInvalidation.changedWithin(seenRevision, tile.x, tile.y)

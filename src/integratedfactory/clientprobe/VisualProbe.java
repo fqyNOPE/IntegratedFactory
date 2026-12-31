@@ -53,7 +53,7 @@ import java.lang.reflect.Field;
  * one vanilla {@code multi-press} in its interior. A lone core above them
  * belongs to no frame, which is the fourth core state of the spec.
  *
- * <p>The fourth factory is the AC-16 scene: two cores make the whole structure
+ * <p>The fourth factory is the AC-16 scene: two cores facing the same interior make the whole structure
  * unformed, so its interior {@code multi-press} loses the core's power graph;
  * the probe proves the stall, removes the second core and proves the recovery
  * before taking a second screenshot. That second screenshot is the visual
@@ -91,6 +91,8 @@ public final class VisualProbe{
     private static final String SCREENSHOT_PROPERTY = "mod.probe.screenshot";
 
     private static final int MAP_WIDTH = 72, MAP_HEIGHT = 40;
+    /** Mindustry four-way rotation values used by the scene. */
+    private static final int NORTH = 1;
     /** Outer size of each structure; the spec allows 6..26 tiles. */
     private static final int STRUCTURE_SIZE = 14;
     /** Lower-left tile of each structure, left to right. */
@@ -100,8 +102,11 @@ public final class VisualProbe{
         OFFSET_LIQUID_INPUT = 6, OFFSET_LIQUID_OUTPUT = 7;
     /** Lower-left tile of the AC-16 structure, below the left one. */
     private static final int DUAL_X = 2, DUAL_Y = 22;
-    /** Offsets inside the AC-16 structure: a 2x2 second core and the interior press. */
-    private static final int DUAL_SECOND_CORE_X = 2, DUAL_SECOND_CORE_Y = 5;
+    /**
+     * Offsets inside the AC-16 structure: a 2x2 second core on the top band,
+     * facing south into the same interior as the first core, and the press.
+     */
+    private static final int DUAL_SECOND_CORE_X = 6, DUAL_SECOND_CORE_Y = STRUCTURE_SIZE - 2;
     private static final int DUAL_PRESS_X = 6, DUAL_PRESS_Y = 6;
     /** The lone core that belongs to no structure. */
     private static final int DETACHED_CORE_X = 2, DETACHED_CORE_Y = MAP_HEIGHT - 22;
@@ -226,10 +231,10 @@ public final class VisualProbe{
     // PROTOTYPE / 一次性. Toggle the actual sandbox source once per cycle.
     private static int initialUnits;
     private static void satellitePreview(int frame){
-        FactoryCore.FactoryCoreBuild core = (FactoryCore.FactoryCoreBuild)Vars.world.tile(DOME_X, DOME_Y).build;
+        FactoryCore.FactoryCoreBuild core = (FactoryCore.FactoryCoreBuild)Vars.world.tile(DOME_X + 2, DOME_Y).build;
         Core.camera.position.set(core.x + 60f, core.y + 60f);
         Vars.renderer.setScale(4f);
-        Tile source = Vars.world.tile(DOME_X - 1, DOME_Y);
+        Tile source = Vars.world.tile(DOME_X + 2, DOME_Y - 1);
         if(frame == 1){
             source.remove();
             Team owner = tick % 960 < 480 ? Team.sharded : Team.crux;
@@ -337,8 +342,8 @@ public final class VisualProbe{
                 }
             }
 
-            //the core is 2x2 and anchored on its lower-left tile, fully inside the band
-            place(tiles, ox, oy, core);
+            //the core sits on the bottom band, 2x2 on its lower-left tile, facing north into it
+            place(tiles, ox + 2, oy, core, NORTH);
             place(tiles, ox + OFFSET_ITEM_INPUT, oy, itemInput);
             place(tiles, ox + OFFSET_ITEM_OUTPUT, oy, itemOutput);
             place(tiles, ox + OFFSET_LIQUID_INPUT, oy, liquidInput);
@@ -350,7 +355,7 @@ public final class VisualProbe{
         //the right structure has one band tile missing, so its core reports a frame gap
         tiles.get(ORIGINS[2][0] + STRUCTURE_SIZE - 1, ORIGINS[2][1]).setBlock(Blocks.air);
         //only the left structure gets a power source, so the middle core stays unpowered
-        place(tiles, ORIGINS[0][0] - 1, ORIGINS[0][1], source);
+        place(tiles, ORIGINS[0][0] + 2, ORIGINS[0][1] - 1, source);
 
         //AC-16 structure: one core and a powered press first, so the probe can
         //show that adding a second core stalls it and removing it recovers it
@@ -361,9 +366,9 @@ public final class VisualProbe{
                 }
             }
         }
-        place(tiles, DUAL_X, DUAL_Y, core);
+        place(tiles, DUAL_X + 2, DUAL_Y, core, NORTH);
         place(tiles, DUAL_X + DUAL_PRESS_X, DUAL_Y + DUAL_PRESS_Y, factory);
-        place(tiles, DUAL_X - 1, DUAL_Y, source);
+        place(tiles, DUAL_X + 2, DUAL_Y - 1, source);
 
         //a lone core above the structures is the fourth display state: no frame at all
         place(tiles, DETACHED_CORE_X, DETACHED_CORE_Y, core);
@@ -378,7 +383,7 @@ public final class VisualProbe{
                 }
             }
         }
-        place(tiles, NODE_STRUCTURE_X, NODE_STRUCTURE_Y, core);
+        place(tiles, NODE_STRUCTURE_X + 2, NODE_STRUCTURE_Y, core, NORTH);
 
         //the transfer scene: a formed structure with a core and one idle factory,
         //so the core can hand items over and collect the output in the same run
@@ -389,7 +394,7 @@ public final class VisualProbe{
                 }
             }
         }
-        place(tiles, FX_X, FX_Y, core);
+        place(tiles, FX_X + 2, FX_Y, core, NORTH);
         place(tiles, FX_X + FX_FACTORY_OFFSET_X, FX_Y + FX_FACTORY_OFFSET_Y, smelter);
 
         //the dome scene: the 16x16 reference shape from task #28, powered so its
@@ -402,13 +407,17 @@ public final class VisualProbe{
                 }
             }
         }
-        place(tiles, DOME_X, DOME_Y, core);
+        place(tiles, DOME_X + 2, DOME_Y, core, NORTH);
         place(tiles, DOME_X + DOME_FACTORY_X, DOME_Y + DOME_FACTORY_Y, factory);
-        place(tiles, DOME_X - 1, DOME_Y, source);
+        place(tiles, DOME_X + 2, DOME_Y - 1, source);
     }
 
     private static void place(Tiles tiles, int x, int y, Block block){
-        tiles.get(x, y).setBlock(block, Team.sharded);
+        place(tiles, x, y, block, 0);
+    }
+
+    private static void place(Tiles tiles, int x, int y, Block block, int rotation){
+        tiles.get(x, y).setBlock(block, Team.sharded, rotation);
     }
 
     private static Block requireBlock(String name){
@@ -579,11 +588,11 @@ public final class VisualProbe{
         require(pressStatus() > 0.001f, "dual-core-press-restored", "status=" + pressStatus());
     }
 
-    /** Places the second core in the AC-16 structure's interior. */
+    /** Places the second core on the AC-16 structure's top band, facing the same interior. */
     private static void addSecondCore(){
         Block core = requireBlock("integrated-factory-factory-core");
         Vars.world.tile(DUAL_X + DUAL_SECOND_CORE_X, DUAL_Y + DUAL_SECOND_CORE_Y)
-            .setBlock(core, Team.sharded);
+            .setBlock(core, Team.sharded, 3);
     }
 
     /** Removes the second core, including the whole 2x2 building. */
@@ -638,7 +647,8 @@ public final class VisualProbe{
 
     /** The core of the power-node scene. */
     private static FactoryCore.FactoryCoreBuild nodeCore(){
-        return buildAt(NODE_STRUCTURE_X, NODE_STRUCTURE_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-node");
+        return buildAt(NODE_STRUCTURE_X + 2, NODE_STRUCTURE_Y,
+            FactoryCore.FactoryCoreBuild.class, "factory-core-node");
     }
 
     /**
@@ -1060,7 +1070,7 @@ public final class VisualProbe{
 
     /** The core of the transfer scene. */
     private static FactoryCore.FactoryCoreBuild fxCore(){
-        return buildAt(FX_X, FX_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-transfer");
+        return buildAt(FX_X + 2, FX_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-transfer");
     }
 
     /** The idle smelter inside the transfer scene. */
@@ -1070,17 +1080,18 @@ public final class VisualProbe{
 
     /** The core of the 16x16 dome scene. */
     private static FactoryCore.FactoryCoreBuild domeCore(){
-        return buildAt(DOME_X, DOME_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dome");
+        return buildAt(DOME_X + 2, DOME_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dome");
     }
 
     // -- helpers ----------------------------------------------------------
 
     private static FactoryCore.FactoryCoreBuild core(int index){
-        return buildAt(ORIGINS[index][0], ORIGINS[index][1], FactoryCore.FactoryCoreBuild.class, "factory-core");
+        return buildAt(ORIGINS[index][0] + 2, ORIGINS[index][1],
+            FactoryCore.FactoryCoreBuild.class, "factory-core");
     }
 
     private static FactoryCore.FactoryCoreBuild dualCore(){
-        return buildAt(DUAL_X, DUAL_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dual");
+        return buildAt(DUAL_X + 2, DUAL_Y, FactoryCore.FactoryCoreBuild.class, "factory-core-dual");
     }
 
     private static FactoryCore.FactoryCoreBuild dualSecondCore(){

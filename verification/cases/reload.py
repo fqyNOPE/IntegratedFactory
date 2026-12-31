@@ -142,3 +142,38 @@ def test_save_reload(fx):
     check("reload.item-port-items", after["itemPortItems"], before["itemPortItems"])
     for liquid, amount in before["liquidPortLiquids"].items():
         check_close(f"reload.port-liquid-{liquid}", after["liquidPortLiquids"].get(liquid, 0.0), amount)
+
+
+def test_save_reload_orientation(fx):
+    """A saved off-facing core keeps its saved rotation and fails until the player rotates it."""
+    fx.reset(48, 48)
+    for dx in range(8):
+        for dy in range(8):
+            if dx < 2 or dy < 2 or dx >= 6 or dy >= 6:
+                fx.place(4 + dx, 4 + dy, SHELL)
+    anchor = (6, 4)  # bottom band of the 8x8 ring, saved facing east (not inside)
+    fx.place(anchor[0], anchor[1], CORE, rotation=0)
+    fx.tick(1)
+    before = fx.building(anchor[0], anchor[1], fields=("formed", "failReason"))["fields"]
+    check("reload_orientation.before-formed", before["formed"], False)
+    check("reload_orientation.before-reason", before["failReason"], "NOT_FACING_INSIDE")
+    check("reload_orientation.before-rotation",
+          fx.building(anchor[0], anchor[1])["rotation"], 0)
+
+    saved = fx.save("reload-orientation")
+    check_true("reload_orientation.save-written", saved["size"] > 0)
+    loaded = fx.load("reload-orientation")
+    check("reload_orientation.load-state", loaded["state"], "playing")
+    fx.tick(2)
+
+    after = fx.building(anchor[0], anchor[1], fields=("formed", "failReason"))["fields"]
+    check("reload_orientation.loaded-rotation",
+          fx.building(anchor[0], anchor[1])["rotation"], 0)
+    check("reload_orientation.loaded-formed", after["formed"], False)
+    check("reload_orientation.loaded-reason", after["failReason"], "NOT_FACING_INSIDE")
+
+    fx.rotate(anchor[0], anchor[1], 1)
+    fx.tick(1)
+    state = fx.building(anchor[0], anchor[1], fields=("formed", "failReason"))["fields"]
+    check("reload_orientation.rotated-formed", state["formed"], True)
+    check("reload_orientation.rotated-reason", state["failReason"], "NONE")

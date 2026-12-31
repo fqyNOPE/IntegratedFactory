@@ -3,6 +3,7 @@ package integratedfactory.verification;
 import arc.*;
 import arc.backend.headless.*;
 import arc.files.*;
+import arc.math.Mathf;
 import arc.util.*;
 import arc.util.serialization.*;
 import mindustry.*;
@@ -20,6 +21,7 @@ import mindustry.world.*;
 import mindustry.world.blocks.ConstructBlock;
 
 import java.io.*;
+import java.lang.reflect.*;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -212,6 +214,12 @@ public class HeadlessServer implements ApplicationListener{
             }
             case "boost" -> {
                 return boost(request);
+            }
+            case "rotate" -> {
+                return rotate(request);
+            }
+            case "decideStructure" -> {
+                return decideStructure(request);
             }
             case "save" -> {
                 return save(request);
@@ -446,6 +454,119 @@ public class HeadlessServer implements ApplicationListener{
         response.put("timeScaleBefore", before);
         response.put("timeScale", build.timeScale());
         return response;
+    }
+
+    /**
+     * Changes the live rotation of an existing building in place. No tile is
+     * replaced and no block is re-placed; the mod observes the new rotation
+     * through its normal update and invalidation path.
+     */
+    static Jval rotate(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Building build = tile.build;
+        if(build == null){
+            throw new IllegalArgumentException("no building at (" + tile.x + "," + tile.y + ")");
+        }
+        int rotation = Mathf.mod(request.getInt("rotation", 0), 4);
+        int before = build.rotation;
+        build.rotation = rotation;
+
+        Jval response = Jval.newObject();
+        response.put("block", build.block.name);
+        response.put("previousRotation", before);
+        response.put("rotation", build.rotation);
+        return response;
+    }
+
+    /**
+     * Evaluates the candidate ownership decision without constructing a world.
+     * Each candidate carries a legal ring count, a preferred legal ring and the
+     * rings its arrow side faces into; the production decision code resolves
+     * ambiguity, ownership conflicts and non-facing results from those inputs.
+     */
+    static Jval decideStructure(JsonValue request){
+        JsonValue candidates = request.get("candidates");
+        if(candidates == null) throw new IllegalArgumentException("decideStructure needs candidates");
+        try{
+            //The mod JAR is loaded by the mod class loader, not the harness class
+            //path; resolve the production decision class through a real loaded
+            //mod block so both copies cannot diverge.
+            ClassLoader loader = Vars.content.block("integrated-factory-factory-core")
+                .getClass().getClassLoader();
+            Class<?> structureClass = loader.loadClass(
+                "integratedfactory.world.blocks.integrated.FactoryStructure");
+            Class<?> ringClass = loader.loadClass(
+                "integratedfactory.world.blocks.integrated.FactoryStructure$Ring");
+            Class<?> infoClass = loader.loadClass(
+                "integratedfactory.world.blocks.integrated.FactoryStructure$CandidateInfo");
+            Constructor<?> ringConstructor = ringClass.getConstructor(
+                int.class, int.class, int.class, int.class);
+            Class<?> ringArrayClass = Array.newInstance(ringClass, 0).getClass();
+            Class<?> infoArrayClass = Array.newInstance(infoClass, 0).getClass();
+            Method makeCandidates = structureClass.getMethod(
+                "candidates", int.class, ringClass, ringArrayClass);
+            Method decideAll = structureClass.getMethod("decideAll", infoArrayClass);
+
+            int count = 0;
+            for(JsonValue ignored = candidates.child; ignored != null; ignored = ignored.next) count++;
+            Object infos = Array.newInstance(infoClass, count);
+            int index = 0;
+            for(JsonValue candidate = candidates.child; candidate != null; candidate = candidate.next){
+                int legalCount = candidate.getInt("legalCount", 0);
+                int[] preferred = ringValues(candidate.get("preferredLegal"));
+                Object preferredRing = preferred == null ? null : ringConstructor.newInstance(
+                    preferred[0], preferred[1], preferred[2], preferred[3]);
+                JsonValue facing = candidate.get("facing");
+                int facingCount = 0;
+                if(facing != null){
+                    for(JsonValue ignored = facing.child; ignored != null; ignored = ignored.next) facingCount++;
+                }
+                Object rings = Array.newInstance(ringClass, facingCount);
+                int ringIndex = 0;
+                if(facing != null){
+                    for(JsonValue ring = facing.child; ring != null; ring = ring.next){
+                        int[] values = ringValues(ring);
+                        if(values == null) throw new IllegalArgumentException("ring needs [x,y,width,height]");
+                        Array.set(rings, ringIndex++, ringConstructor.newInstance(
+                            values[0], values[1], values[2], values[3]));
+                    }
+                }
+                Array.set(infos, index++, makeCandidates.invoke(null, legalCount, preferredRing, rings));
+            }
+
+            Object results = decideAll.invoke(null, infos);
+            Jval response = Jval.newObject();
+            Jval out = Jval.newArray();
+            int resultCount = Array.getLength(results);
+            for(int i = 0; i < resultCount; i++){
+                Object result = Array.get(results, i);
+                Jval entry = Jval.newObject();
+                entry.put("decided", result != null);
+                if(result != null){
+                    Class<?> resultClass = result.getClass();
+                    entry.put("formed", resultClass.getField("formed").getBoolean(result));
+                    entry.put("failReason", String.valueOf(resultClass.getField("reason").get(result)));
+                    entry.put("x", resultClass.getField("x").getInt(result));
+                    entry.put("y", resultClass.getField("y").getInt(result));
+                    entry.put("width", resultClass.getField("width").getInt(result));
+                    entry.put("height", resultClass.getField("height").getInt(result));
+                }
+                out.add(entry);
+            }
+            response.put("results", out);
+            return response;
+        }catch(ReflectiveOperationException error){
+            throw new IllegalStateException("cannot run FactoryStructure decision", error);
+        }
+    }
+
+    static int[] ringValues(JsonValue value){
+        if(value == null || value.isNull()) return null;
+        JsonValue x = value.child;
+        if(x == null || x.next == null || x.next.next == null || x.next.next.next == null){
+            throw new IllegalArgumentException("ring needs [x,y,width,height]");
+        }
+        return new int[]{x.asInt(), x.next.asInt(), x.next.next.asInt(), x.next.next.next.asInt()};
     }
 
     /** Resolves a content name without throwing, so a case can assert a lookup is null. */

@@ -50,6 +50,13 @@ Case-facing API (all coordinates are tile coordinates):
 ``boost(x, y, intensity=2.0, duration=60.0)``
     Ask the game's real ``Building.applyBoost`` to overdrive one building, as a
     projector would; returns the live ``timeScale`` before and after the call.
+``rotate(x, y, rotation)``
+    Change the live rotation of an existing building in place, without removing
+    or re-placing any block; returns the block and the rotation before/after.
+``decide_structure(candidates)``
+    Run the production candidate-ownership decision on synthetic candidate
+    inputs (no world construction); each candidate has ``legalCount``,
+    ``preferredLegal`` and a list of facing rings ``[x, y, width, height]``.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``save(name="verification")`` / ``load(name="verification")``
@@ -146,8 +153,20 @@ def _build_mod(init_dir):
     )
     if result.returncode != 0:
         raise FixtureError("gradle jar failed (exit {}):\n{}".format(result.returncode, _tail(result.stdout + result.stderr)))
-    if not MOD_JAR.is_file():
-        raise FixtureError(f"gradle jar succeeded but {MOD_JAR} is missing")
+    if _built_mod_jar() is None:
+        raise FixtureError("gradle jar succeeded but no *Desktop.jar is under build/libs")
+
+
+def _built_mod_jar():
+    """Returns the project's built desktop JAR, whatever its directory-derived name is."""
+    libs = REPO / "build" / "libs"
+    preferred = libs / "IntegratedFactoryDesktop.jar"
+    if preferred.is_file():
+        return preferred
+    if not libs.is_dir():
+        return None
+    jars = sorted(libs.glob("*Desktop.jar"))
+    return jars[0] if jars else None
 
 
 def _compile_harness(server_jar):
@@ -206,6 +225,7 @@ class Fixture:
         return False
 
     def start(self):
+        global MOD_JAR
         init_dir = read_init_dir()
         version = mindustry_version()
         pool = init_dir / "dependencies" / version
@@ -217,6 +237,9 @@ class Fixture:
 
         BUILD.mkdir(parents=True, exist_ok=True)
         _build_mod(init_dir)
+        MOD_JAR = _built_mod_jar()
+        if MOD_JAR is None:
+            raise FixtureError("gradle jar succeeded but no *Desktop.jar is under build/libs")
         classes = _compile_harness(server_jar)
 
         run_dir = BUILD / "runs" / _safe_name(self.case)
@@ -431,6 +454,14 @@ class Fixture:
     def boost(self, x, y, intensity=2.0, duration=60.0):
         """Calls the game's real ``Building.applyBoost`` on the building at (x, y)."""
         return self.request("boost", x=x, y=y, intensity=intensity, duration=duration)
+
+    def rotate(self, x, y, rotation):
+        """Changes the live rotation of an existing building in place."""
+        return self.request("rotate", x=x, y=y, rotation=rotation)
+
+    def decide_structure(self, candidates):
+        """Runs the production ownership decision on synthetic candidates."""
+        return self.request("decideStructure", candidates=candidates)["results"]
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""

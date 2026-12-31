@@ -11,18 +11,25 @@ import static mindustry.Vars.*;
  * Scans the integrated-factory structure a core belongs to and decides whether
  * it is formed.
  *
- * <p>The unit of judgement is the rectangle owned by one core, not the bounding
- * box of the connected mass of shells, ports and cores. A rectangle is 6 to 26
- * tiles wide and high, its two-tile-thick band consists only of shells, ports
- * or cores, its interior contains no shell of either size and it covers exactly
- * one core, whose whole 2x2 footprint lies in the band. Adjacent rectangles may
- * share any cell of their bands; shared cells and ports keep counting for both.
+ * <p>A structural ring is a 6..26 tile rectangle whose two-tile-thick band
+ * consists only of shells, ports or cores and whose interior contains no shell
+ * of either size. The ring is legal for a core only when the core's whole 2x2
+ * footprint lies in that band. Several rings may share band cells, and several
+ * cores may share one ring.
  *
- * <p>When several rectangles are legal for the same core, the smallest area
- * wins, then the smallest {@code y}, then the smallest {@code x}. The scan only
- * reads the world; its scratch buffers belong to one core and are never saved
- * or synced. {@link FactoryCore.FactoryCoreBuild} copies the result onto
- * itself and decides when to scan again.
+ * <p>A core manages the interior of a ring only when its arrow side is the one
+ * side that touches that interior: the two tiles adjacent to that side must both
+ * lie inside the ring. A core with exactly one such facing ring is a candidate
+ * manager of that space. If two or more candidates face the same space, all of
+ * them fail with {@link FailReason#MULTIPLE_CORES}. A core that faces into two
+ * or more legal rings fails with {@link FailReason#AMBIGUOUS_SPACE} and is not a
+ * manager of any of them, so it does not take part in their ownership conflict.
+ * A core with legal rings but none facing inside reports
+ * {@link FailReason#NOT_FACING_INSIDE}.
+ *
+ * <p>The scan only reads the world; its scratch buffers belong to one core and
+ * are never saved or synced. {@link FactoryCore.FactoryCoreBuild} copies the
+ * result onto itself and decides when to scan again.
  */
 public class FactoryStructure{
     /** Inclusive bounds of the structure's outer edge, in tiles. */
@@ -38,12 +45,28 @@ public class FactoryStructure{
         SIZE_OUT_OF_RANGE,
         /** A tile of the two-tile-thick frame is not a shell, a port or a core. */
         FRAME_GAP,
-        /** Two or more cores share one rectangle; none of them is trusted. */
+        /** Two or more cores face into the same ring's interior; none of them is trusted. */
         MULTIPLE_CORES,
         /** The frame encloses a shell in its interior space. */
         INTERIOR_BLOCK,
         /** The core is not fully inside the band, or is attached to no frame at all. */
-        CORE_OFF_FRAME
+        CORE_OFF_FRAME,
+        /** Structurally legal ring(s) exist for this core, but its arrow side faces no interior. */
+        NOT_FACING_INSIDE,
+        /** This core faces into two or more structurally legal rings at once. */
+        AMBIGUOUS_SPACE
+    }
+
+    /** One closed structure ring, in tile coordinates. */
+    public static final class Ring{
+        public final int x, y, width, height;
+
+        public Ring(int x, int y, int width, int height){
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.height = height;
+        }
     }
 
     /** One immutable scan result, in tile coordinates. */
@@ -63,10 +86,128 @@ public class FactoryStructure{
     }
 
     /**
-     * Inclusive tile rectangle the latest scan actually depended on: the
-     * candidate/prefix window around the core anchor, expanded by the
-     * connected fallback search's bounding box plus one adjacent ring when no
-     * candidate formed. Filled by {@link #scan}; never saved or synced.
+     * Per-core candidate outcome. It records how many structurally legal rings
+     * contain this core in their band, which of them the core faces into, and
+     * the best failure rectangle for the fallback when no legal ring exists.
+     */
+    public static final class CandidateInfo{
+        public int legalCount;
+        public int facingCount;
+        public Ring preferredLegal;
+        public Ring preferredFacing;
+        public Ring firstFacing, secondFacing;
+
+        boolean hasFailure;
+        FailReason failureReason = FailReason.NONE;
+        int failureX, failureY, failureWidth, failureHeight;
+        int failureScore = Integer.MAX_VALUE;
+
+        void addLegal(int x, int y, int width, int height, boolean facing){
+            legalCount++;
+            if(preferredLegal == null || preferred(x, y, width, height,
+                preferredLegal.x, preferredLegal.y, preferredLegal.width, preferredLegal.height)){
+                preferredLegal = new Ring(x, y, width, height);
+            }
+            if(!facing) return;
+            facingCount++;
+            if(firstFacing == null){
+                firstFacing = new Ring(x, y, width, height);
+            }else if(secondFacing == null){
+                secondFacing = new Ring(x, y, width, height);
+            }
+            if(preferredFacing == null || preferred(x, y, width, height,
+                preferredFacing.x, preferredFacing.y, preferredFacing.width, preferredFacing.height)){
+                preferredFacing = new Ring(x, y, width, height);
+            }
+        }
+    }
+
+    /**
+     * Builds one candidate outcome from already-decided values, without reading
+     * the world. The headless decision assertions use this to exercise the
+     * ownership rules that real geometry cannot construct.
+     */
+    public static CandidateInfo candidates(int legalCount, Ring preferredLegal, Ring... facingRings){
+        CandidateInfo info = new CandidateInfo();
+        info.legalCount = legalCount;
+        info.preferredLegal = preferredLegal;
+        if(facingRings != null){
+            for(Ring ring : facingRings){
+                if(ring == null) continue;
+                info.facingCount++;
+                if(info.firstFacing == null){
+                    info.firstFacing = ring;
+                }else if(info.secondFacing == null){
+                    info.secondFacing = ring;
+                }
+                if(info.preferredFacing == null || preferred(ring.x, ring.y, ring.width, ring.height,
+                    info.preferredFacing.x, info.preferredFacing.y,
+                    info.preferredFacing.width, info.preferredFacing.height)){
+                    info.preferredFacing = ring;
+                }
+            }
+        }
+        return info;
+    }
+
+    /**
+     * Decides one core from its candidate outcome and the number of cores that
+     * would manage the same space (including this one when it faces exactly one
+     * ring). Returns {@code null} when the core has no structurally legal ring,
+     * leaving the caller to apply the existing fallback failure rules.
+     */
+    public static Result decide(CandidateInfo info, int sameSpaceManagers){
+        if(info == null) return null;
+        if(info.facingCount >= 2){
+            Ring ring = info.preferredFacing != null ? info.preferredFacing : info.firstFacing;
+            return new Result(false, FailReason.AMBIGUOUS_SPACE, ring.x, ring.y, ring.width, ring.height);
+        }
+        if(info.facingCount == 1){
+            Ring ring = info.firstFacing;
+            if(sameSpaceManagers > 1){
+                return new Result(false, FailReason.MULTIPLE_CORES, ring.x, ring.y, ring.width, ring.height);
+            }
+            return new Result(true, FailReason.NONE, ring.x, ring.y, ring.width, ring.height);
+        }
+        if(info.legalCount > 0 && info.preferredLegal != null){
+            Ring ring = info.preferredLegal;
+            return new Result(false, FailReason.NOT_FACING_INSIDE, ring.x, ring.y, ring.width, ring.height);
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a set of cores that share a connected structure. Only cores with
+     * exactly one facing ring are managers; an ambiguous or non-facing core
+     * never contributes to a space's owner count. The returned array is
+     * positionally aligned with {@code members}; an entry is {@code null} when
+     * that member still needs the fallback failure rules.
+     */
+    public static Result[] decideAll(CandidateInfo[] members){
+        Result[] results = new Result[members.length];
+        for(int i = 0; i < members.length; i++){
+            CandidateInfo info = members[i];
+            int managers = 0;
+            if(info.facingCount == 1){
+                Ring space = info.firstFacing;
+                for(int j = 0; j < members.length; j++){
+                    CandidateInfo other = members[j];
+                    if(other.facingCount == 1 && sameSpace(other.firstFacing, space)) managers++;
+                }
+            }
+            results[i] = decide(info, managers);
+        }
+        return results;
+    }
+
+    private static boolean sameSpace(Ring a, Ring b){
+        return a != null && b != null && a.x == b.x && a.y == b.y
+            && a.width == b.width && a.height == b.height;
+    }
+
+    /**
+     * Inclusive tile rectangle the latest scan actually depended on.
+     * Filled by {@link #scan}; never saved or synced.
      */
     public static class Dependency{
         public int minX, minY, maxX, maxY;
@@ -89,12 +230,11 @@ public class FactoryStructure{
     /**
      * Scratch buffers owned by one core. A scan marks the workspace busy; a
      * reentrant scan that finds it busy uses a temporary workspace instead of
-     * overwriting the outer scan's tables, visited marks or core list.
+     * overwriting the outer scan's tables, visited marks or queue.
      */
     static final class Workspace{
         boolean busy;
         int[] nonFrame, shells;
-        Seq<Building> cores;
         int[] visited;
         int visitMark;
         IntSeq queue;
@@ -129,10 +269,8 @@ public class FactoryStructure{
 
         Workspace workspace = acquire(core);
         try{
-            return scan(core, dependency, workspace);
+            return scanComponent(core, core.tile, world.width(), world.height(), dependency, workspace);
         }finally{
-            //Do not keep the last candidate's building references alive until the next scan.
-            if(workspace.cores != null) workspace.cores.clear();
             workspace.busy = false;
         }
     }
@@ -153,18 +291,6 @@ public class FactoryStructure{
         Workspace workspace = new Workspace();
         workspace.busy = true;
         return workspace;
-    }
-
-    /**
-     * Per-controller candidate outcome. The shared geometry view evaluates
-     * these with the same rectangle loop for every member of a component.
-     */
-    private static final class Candidate{
-        boolean hasFormed, hasFailure;
-        int formedX, formedY, formedWidth, formedHeight;
-        int failureX, failureY, failureWidth, failureHeight;
-        FailReason failureReason = FailReason.NONE;
-        int failureScore = Integer.MAX_VALUE;
     }
 
     /** A completed member result, shared only for the current change revision. */
@@ -213,210 +339,14 @@ public class FactoryStructure{
         sharedHeight = -1;
     }
 
-    private static Result scan(Building core, Dependency dependency, Workspace workspace){
-        Tile start = core.tile;
-        int mapWidth = world.width(), mapHeight = world.height();
-        Dependency target = dependency != null ? dependency : new Dependency();
-        //Candidates and the prefix window only read this box around the anchor,
-        //including the extra anchor column/row used to find a neighbouring core.
-        setBaseDependency(target, start.x, start.y, mapWidth, mapHeight);
-
-        Candidate own = new Candidate();
-        localCandidates(core, start, mapWidth, mapHeight, workspace, own);
-        if(own.hasFormed){
-            return new Result(true, FailReason.NONE, own.formedX, own.formedY, own.formedWidth, own.formedHeight);
-        }
-        return scanComponent(core, start, mapWidth, mapHeight, target, workspace, own);
-    }
-
-    private static void setBaseDependency(Dependency dependency, int coreX, int coreY,
-                                          int mapWidth, int mapHeight){
-        dependency.set(
-            Math.max(0, coreX - maxSize), Math.max(0, coreY - maxSize),
-            Math.min(mapWidth - 1, coreX + maxSize), Math.min(mapHeight - 1, coreY + maxSize));
-    }
-
-    /** Builds the local prefix tables and candidate outcome for one controller. */
-    private static void localCandidates(Building core, Tile start, int mapWidth, int mapHeight,
-                                        Workspace workspace, Candidate out){
-        //Only rectangles that intersect the core matter, and a candidate is at
-        //most maxSize wide: the prefix tables cover just that local window.
-        int windowMinX = Math.max(0, start.x - maxSize + 1);
-        int windowMinY = Math.max(0, start.y - maxSize + 1);
-        int windowMaxX = Math.min(mapWidth - 1, start.x + maxSize);
-        int windowMaxY = Math.min(mapHeight - 1, start.y + maxSize);
-        int stride = buildPrefix(workspace, windowMinX, windowMinY, windowMaxX, windowMaxY);
-        collectCores(workspace, Math.max(0, windowMinX - 1), Math.max(0, windowMinY - 1),
-            windowMaxX, windowMaxY);
-        evaluateCandidates(core, workspace, out, windowMinX, windowMinY, stride, mapWidth, mapHeight);
-    }
-
-    /** Fills the two prefix tables for the inclusive rectangle and returns its stride. */
-    private static int buildPrefix(Workspace workspace, int minX, int minY, int maxX, int maxY){
-        int stride = maxX - minX + 2;
-        int rows = maxY - minY + 2;
-        int tableSize = stride * rows;
-        if(workspace.nonFrame == null || workspace.nonFrame.length < tableSize){
-            workspace.nonFrame = new int[tableSize];
-            workspace.shells = new int[tableSize];
-        }
-        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
-        //The tables only grow; reset the part this window uses, including its zero
-        //row and column, so a moved window or shared window sees no old sums.
-        java.util.Arrays.fill(nonFrame, 0, tableSize, 0);
-        java.util.Arrays.fill(shells, 0, tableSize, 0);
-
-        for(int wy = 0; wy <= maxY - minY; wy++){
-            for(int wx = 0; wx <= maxX - minX; wx++){
-                Tile tile = world.tile(minX + wx, minY + wy);
-                Block block = tile.block();
-                int index = (wy + 1) * stride + (wx + 1);
-                int nonFrameValue = isFramePart(block) ? 0 : 1;
-                int shellValue = block instanceof IntegratedShell ? 1 : 0;
-                nonFrame[index] = nonFrame[index - stride] + nonFrame[index - 1]
-                    - nonFrame[index - stride - 1] + nonFrameValue;
-                shells[index] = shells[index - stride] + shells[index - 1]
-                    - shells[index - stride - 1] + shellValue;
-            }
-        }
-        return stride;
-    }
-
-    /** Fills the core list with every core anchor in the inclusive rectangle. */
-    private static void collectCores(Workspace workspace, int minX, int minY, int maxX, int maxY){
-        //One entry per core building: the anchor tile is the only tile whose
-        //tile.build.tile is itself. An anchor one tile outside the window may
-        //still overlap a candidate rectangle.
-        if(workspace.cores == null) workspace.cores = new Seq<>();
-        Seq<Building> cores = workspace.cores;
-        cores.clear();
-        for(int y = minY; y <= maxY; y++){
-            for(int x = minX; x <= maxX; x++){
-                Tile tile = world.tile(x, y);
-                if(tile.block() instanceof FactoryCore && tile.build != null && tile.build.tile == tile){
-                    cores.add(tile.build);
-                }
-            }
-        }
-    }
-
-    /** Evaluates every 6..26 rectangle overlapping {@code core} against the shared prefix tables. */
-    private static void evaluateCandidates(Building core, Workspace workspace, Candidate out,
-                                           int originX, int originY, int stride,
-                                           int mapWidth, int mapHeight){
-        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
-        Seq<Building> cores = workspace.cores;
-        Tile start = core.tile;
-        //Only primitives are kept per candidate; the one returned Result is
-        //allocated after the loop, so losing candidates create no objects.
-        int coreSize = core.block.size;
-
-        for(int width = minSize; width <= maxSize; width++){
-            //Rectangles that at least partially overlap this core's footprint.
-            int leftMin = start.x + 1 - width;
-            int leftMax = start.x + 1;
-            for(int height = minSize; height <= maxSize; height++){
-                int bottomMin = start.y + 1 - height;
-                int bottomMax = start.y + 1;
-                for(int left = leftMin; left <= leftMax; left++){
-                    int right = left + width - 1;
-                    if(left < 0 || right >= mapWidth) continue;
-                    for(int bottom = bottomMin; bottom <= bottomMax; bottom++){
-                        int top = bottom + height - 1;
-                        if(bottom < 0 || top >= mapHeight) continue;
-
-                        int innerLeft = left + thickness, innerBottom = bottom + thickness;
-                        int innerRight = right - thickness, innerTop = top - thickness;
-
-                        int bandGaps = rect(nonFrame, stride, originX, originY,
-                                left, bottom, right, top)
-                            - rect(nonFrame, stride, originX, originY,
-                                innerLeft, innerBottom, innerRight, innerTop);
-                        int interiorShells = rect(shells, stride, originX, originY,
-                                innerLeft, innerBottom, innerRight, innerTop);
-
-                        int score = bandGaps + interiorShells;
-                        boolean containsCore = left <= start.x && right >= start.x + coreSize - 1
-                            && bottom <= start.y && top >= start.y + coreSize - 1;
-                        if(!containsCore){
-                            //A rectangle that only clips this core is still a
-                            //rectangle that covers it. It matters when it already
-                            //has another core, which makes every covered core fail
-                            //with MULTIPLE_CORES; unrelated clipped shapes are not
-                            //candidates for this core's own failure.
-                            if(bandGaps == 0 && coreCount(cores, left, bottom, right, top) > 1){
-                                if(!out.hasFailure || betterFailure(score, FailReason.MULTIPLE_CORES,
-                                    left, bottom, width, height, out.failureScore, out.failureReason,
-                                    out.failureX, out.failureY, out.failureWidth, out.failureHeight)){
-                                    out.hasFailure = true;
-                                    out.failureReason = FailReason.MULTIPLE_CORES;
-                                    out.failureX = left;
-                                    out.failureY = bottom;
-                                    out.failureWidth = width;
-                                    out.failureHeight = height;
-                                    out.failureScore = score;
-                                }
-                            }
-                            continue;
-                        }
-
-                        FailReason reason;
-                        if(bandGaps > 0){
-                            reason = FailReason.FRAME_GAP;
-                        }else{
-                            //Any tile of another core inside the rectangle counts that
-                            //building once, whether it is fully or only partly inside.
-                            int coreCount = coreCount(cores, left, bottom, right, top);
-
-                            if(coreCount > 1){
-                                reason = FailReason.MULTIPLE_CORES;
-                            }else if(!coreInBand(start.x, start.y, coreSize, left, bottom, right, top)){
-                                reason = FailReason.CORE_OFF_FRAME;
-                            }else if(interiorShells > 0){
-                                reason = FailReason.INTERIOR_BLOCK;
-                            }else{
-                                reason = FailReason.NONE;
-                            }
-                        }
-
-                        if(reason == FailReason.NONE){
-                            if(!out.hasFormed || preferred(left, bottom, width, height,
-                                out.formedX, out.formedY, out.formedWidth, out.formedHeight)){
-                                out.hasFormed = true;
-                                out.formedX = left;
-                                out.formedY = bottom;
-                                out.formedWidth = width;
-                                out.formedHeight = height;
-                            }
-                        }else if(!out.hasFailure || betterFailure(score, reason,
-                            left, bottom, width, height, out.failureScore, out.failureReason,
-                            out.failureX, out.failureY, out.failureWidth, out.failureHeight)){
-                            out.hasFailure = true;
-                            out.failureReason = reason;
-                            out.failureX = left;
-                            out.failureY = bottom;
-                            out.failureWidth = width;
-                            out.failureHeight = height;
-                            out.failureScore = score;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     /**
-     * Shared fallback for one connected frame-part component: one BFS finds the
-     * component bounding box and its controller anchors, then every member's
-     * candidate result is evaluated from one shared geometry view. Only the
-     * BFS/topology, prefix tables and core list are shared; each member still
-     * gets its own Result and its own dependency rectangle. The first controller
-     * to evaluate the component owns the evaluation; the other members consume
-     * the cached Result later in the same revision without repeating the BFS.
+     * Evaluates the connected frame-part component once for every controller
+     * member, then resolves each member's ownership from the same candidate
+     * snapshot. A ring always belongs to one connected component because the
+     * core on its band is itself a frame part.
      */
     private static Result scanComponent(Building core, Tile start, int mapWidth, int mapHeight,
-                                        Dependency leaderDependency, Workspace workspace,
-                                        Candidate leaderCandidate){
+                                        Dependency leaderDependency, Workspace workspace){
         int mapArea = mapWidth * mapHeight;
         if(workspace.visited == null || workspace.visited.length < mapArea){
             workspace.visited = new int[mapArea];
@@ -473,12 +403,6 @@ public class FactoryStructure{
             }
         }
 
-        Result leaderResult = finish(leaderCandidate, minX, minY, maxX, maxY, framePartFound,
-            leaderDependency, mapWidth, mapHeight, start.x, start.y);
-        sharedScans.put(core, new CachedScan(leaderResult, leaderDependency));
-
-        if(members.size <= 1) return leaderResult;
-
         //All member candidate windows lie in this one expanded component box:
         //anchors are component tiles and a candidate reads at most maxSize away.
         int unionMinX = Math.max(0, minX - maxSize + 1);
@@ -486,29 +410,156 @@ public class FactoryStructure{
         int unionMaxX = Math.min(mapWidth - 1, maxX + maxSize);
         int unionMaxY = Math.min(mapHeight - 1, maxY + maxSize);
         int stride = buildPrefix(workspace, unionMinX, unionMinY, unionMaxX, unionMaxY);
-        collectCores(workspace, Math.max(0, unionMinX - 1), Math.max(0, unionMinY - 1),
-            unionMaxX, unionMaxY);
 
+        CandidateInfo[] infos = new CandidateInfo[members.size];
+        for(int i = 0; i < members.size; i++){
+            CandidateInfo info = new CandidateInfo();
+            evaluateCandidates(members.get(i), workspace, info, unionMinX, unionMinY, stride,
+                mapWidth, mapHeight);
+            infos[i] = info;
+        }
+        Result[] results = decideAll(infos);
+
+        Result leaderResult = null;
         for(int i = 0; i < members.size; i++){
             Building member = members.get(i);
-            if(member == core) continue;
-            Candidate candidate = new Candidate();
-            evaluateCandidates(member, workspace, candidate, unionMinX, unionMinY, stride,
-                mapWidth, mapHeight);
+            CandidateInfo info = infos[i];
+            Result result = results[i];
             Dependency dependency = new Dependency();
-            Result result;
-            if(candidate.hasFormed){
-                setBaseDependency(dependency, member.tile.x, member.tile.y, mapWidth, mapHeight);
-                result = new Result(true, FailReason.NONE, candidate.formedX, candidate.formedY,
-                    candidate.formedWidth, candidate.formedHeight);
-            }else{
-                result = finish(candidate, minX, minY, maxX, maxY, framePartFound, dependency,
+            if(result == null){
+                result = finish(info, minX, minY, maxX, maxY, framePartFound, dependency,
                     mapWidth, mapHeight, member.tile.x, member.tile.y);
+            }else{
+                setBaseDependency(dependency, member.tile.x, member.tile.y, mapWidth, mapHeight);
             }
             sharedScans.put(member, new CachedScan(result, dependency));
+            if(member == core){
+                leaderResult = result;
+                if(leaderDependency != null){
+                    leaderDependency.set(dependency.minX, dependency.minY,
+                        dependency.maxX, dependency.maxY);
+                }
+            }
         }
 
+        if(leaderResult == null){
+            //The starting core is always an anchor in its own component, so this
+            //is defensive only; keep a deterministic fallback result.
+            leaderResult = finish(new CandidateInfo(), minX, minY, maxX, maxY, framePartFound,
+                leaderDependency != null ? leaderDependency : new Dependency(),
+                mapWidth, mapHeight, start.x, start.y);
+        }
         return leaderResult;
+    }
+
+    private static void setBaseDependency(Dependency dependency, int coreX, int coreY,
+                                          int mapWidth, int mapHeight){
+        dependency.set(
+            Math.max(0, coreX - maxSize), Math.max(0, coreY - maxSize),
+            Math.min(mapWidth - 1, coreX + maxSize), Math.min(mapHeight - 1, coreY + maxSize));
+    }
+
+    /** Fills the two prefix tables for the inclusive rectangle and returns its stride. */
+    private static int buildPrefix(Workspace workspace, int minX, int minY, int maxX, int maxY){
+        int stride = maxX - minX + 2;
+        int rows = maxY - minY + 2;
+        int tableSize = stride * rows;
+        if(workspace.nonFrame == null || workspace.nonFrame.length < tableSize){
+            workspace.nonFrame = new int[tableSize];
+            workspace.shells = new int[tableSize];
+        }
+        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
+        //The tables only grow; reset the part this window uses, including its zero
+        //row and column, so a moved window or shared window sees no old sums.
+        java.util.Arrays.fill(nonFrame, 0, tableSize, 0);
+        java.util.Arrays.fill(shells, 0, tableSize, 0);
+
+        for(int wy = 0; wy <= maxY - minY; wy++){
+            for(int wx = 0; wx <= maxX - minX; wx++){
+                Tile tile = world.tile(minX + wx, minY + wy);
+                Block block = tile.block();
+                int index = (wy + 1) * stride + (wx + 1);
+                int nonFrameValue = isFramePart(block) ? 0 : 1;
+                int shellValue = block instanceof IntegratedShell ? 1 : 0;
+                nonFrame[index] = nonFrame[index - stride] + nonFrame[index - 1]
+                    - nonFrame[index - stride - 1] + nonFrameValue;
+                shells[index] = shells[index - stride] + shells[index - 1]
+                    - shells[index - stride - 1] + shellValue;
+            }
+        }
+        return stride;
+    }
+
+    /** Evaluates every 6..26 rectangle that fully contains {@code core} against the prefix tables. */
+    private static void evaluateCandidates(Building core, Workspace workspace, CandidateInfo out,
+                                           int originX, int originY, int stride,
+                                           int mapWidth, int mapHeight){
+        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
+        Tile start = core.tile;
+        int coreSize = core.block.size;
+        int coreRotation = core.rotation;
+
+        for(int width = minSize; width <= maxSize; width++){
+            int leftMin = start.x + 1 - width;
+            int leftMax = start.x + 1;
+            for(int height = minSize; height <= maxSize; height++){
+                int bottomMin = start.y + 1 - height;
+                int bottomMax = start.y + 1;
+                for(int left = leftMin; left <= leftMax; left++){
+                    int right = left + width - 1;
+                    if(left < 0 || right >= mapWidth) continue;
+                    if(left > start.x || right < start.x + coreSize - 1) continue;
+                    for(int bottom = bottomMin; bottom <= bottomMax; bottom++){
+                        int top = bottom + height - 1;
+                        if(bottom < 0 || top >= mapHeight) continue;
+                        if(bottom > start.y || top < start.y + coreSize - 1) continue;
+
+                        int innerLeft = left + thickness, innerBottom = bottom + thickness;
+                        int innerRight = right - thickness, innerTop = top - thickness;
+
+                        int bandGaps = rect(nonFrame, stride, originX, originY,
+                                left, bottom, right, top)
+                            - rect(nonFrame, stride, originX, originY,
+                                innerLeft, innerBottom, innerRight, innerTop);
+                        int interiorShells = rect(shells, stride, originX, originY,
+                            innerLeft, innerBottom, innerRight, innerTop);
+
+                        boolean inBand = coreInBand(start.x, start.y, coreSize,
+                            left, bottom, right, top);
+                        if(bandGaps == 0 && inBand && interiorShells == 0){
+                            //A structurally legal ring for this core: other cores
+                            //on its band or in its interior do not make it illegal.
+                            boolean facing = facesInside(start.x, start.y, coreSize, coreRotation,
+                                innerLeft, innerBottom, innerRight, innerTop);
+                            out.addLegal(left, bottom, width, height, facing);
+                        }else{
+                            FailReason reason;
+                            if(bandGaps > 0){
+                                reason = FailReason.FRAME_GAP;
+                            }else if(!inBand){
+                                reason = FailReason.CORE_OFF_FRAME;
+                            }else if(interiorShells > 0){
+                                reason = FailReason.INTERIOR_BLOCK;
+                            }else{
+                                reason = FailReason.NONE;
+                            }
+                            int score = bandGaps + interiorShells;
+                            if(reason != FailReason.NONE && (!out.hasFailure || betterFailure(score, reason,
+                                left, bottom, width, height, out.failureScore, out.failureReason,
+                                out.failureX, out.failureY, out.failureWidth, out.failureHeight))){
+                                out.hasFailure = true;
+                                out.failureReason = reason;
+                                out.failureX = left;
+                                out.failureY = bottom;
+                                out.failureWidth = width;
+                                out.failureHeight = height;
+                                out.failureScore = score;
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** Inclusive rectangle sum over a prefix table whose local origin is {@code (originX, originY)}. */
@@ -535,19 +586,43 @@ public class FactoryStructure{
         return true;
     }
 
-    /** Number of core buildings with at least one tile in the rectangle. */
-    private static int coreCount(Seq<Building> cores, int left, int bottom, int right, int top){
-        int count = 0;
-        for(int i = 0; i < cores.size; i++){
-            Building other = cores.get(i);
-            Tile anchor = other.tile;
-            int size = other.block.size;
-            if(anchor.x <= right && anchor.x + size - 1 >= left
-                && anchor.y <= top && anchor.y + size - 1 >= bottom){
-                count++;
+    /** Whether the two tiles adjacent to the core's arrow side both lie in the interior. */
+    private static boolean facesInside(int coreX, int coreY, int coreSize, int rotation,
+                                       int innerLeft, int innerBottom, int innerRight, int innerTop){
+        if(innerLeft > innerRight || innerBottom > innerTop) return false;
+        int ax, ay, bx, by;
+        switch(rotation & 3){
+            case 0 -> {
+                ax = coreX + coreSize;
+                ay = coreY;
+                bx = coreX + coreSize;
+                by = coreY + 1;
+            }
+            case 1 -> {
+                ax = coreX;
+                ay = coreY + coreSize;
+                bx = coreX + 1;
+                by = coreY + coreSize;
+            }
+            case 2 -> {
+                ax = coreX - 1;
+                ay = coreY;
+                bx = coreX - 1;
+                by = coreY + 1;
+            }
+            default -> {
+                ax = coreX;
+                ay = coreY - 1;
+                bx = coreX + 1;
+                by = coreY - 1;
             }
         }
-        return count;
+        return inside(ax, ay, innerLeft, innerBottom, innerRight, innerTop)
+            && inside(bx, by, innerLeft, innerBottom, innerRight, innerTop);
+    }
+
+    private static boolean inside(int x, int y, int left, int bottom, int right, int top){
+        return x >= left && x <= right && y >= bottom && y <= top;
     }
 
     /** Smallest area, then smallest y, then smallest x. */
@@ -584,7 +659,7 @@ public class FactoryStructure{
     }
 
     /**
-     * Fallback for a core with no complete-band candidate, using the connected
+     * Fallback for a core with no structurally legal ring, using the connected
      * component's already-computed bounding box. The connected frame mass keeps
      * the old out-of-range and detached-core reasons, and a missing tile inside
      * an otherwise valid-sized frame is still a frame gap. The dependency is
@@ -592,7 +667,7 @@ public class FactoryStructure{
      * the BFS reads every visited frame part and all four neighbours of each
      * one, so a new frame part that could join the component is covered too.
      */
-    private static Result finish(Candidate candidate, int minX, int minY, int maxX, int maxY,
+    private static Result finish(CandidateInfo candidate, int minX, int minY, int maxX, int maxY,
                                  boolean framePartFound, Dependency dependency,
                                  int mapWidth, int mapHeight, int coreX, int coreY){
         setBaseDependency(dependency, coreX, coreY, mapWidth, mapHeight);
