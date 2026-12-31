@@ -27,6 +27,19 @@ import static mindustry.Vars.*;
  * A core with legal rings but none facing inside reports
  * {@link FailReason#NOT_FACING_INSIDE}.
  *
+ * <p>Once a core owns its single facing ring, the ring still fails with
+ * {@link FailReason#NESTED_FACTORY} when any actually formed factory has its
+ * complete outer rectangle, including both tiles of its own band, inside this
+ * ring's interior. Only the containing factory fails; the contained factory
+ * keeps its own result. A structurally broken, undersized, misoriented or
+ * multiply-owned inner factory does not block the outer ring, and a factory
+ * that only shares a boundary or band with another is not nested. The check
+ * inspects every core inside the interior, so a formed factory deeper than an
+ * unformed middle ring still blocks the outermost one. Smaller candidate rings
+ * are resolved before larger ones, and components not belonging to the current
+ * scan go through {@link #scan(Building)} so their result is the same one the
+ * game reports for them.
+ *
  * <p>The scan only reads the world; its scratch buffers belong to one core and
  * are never saved or synced. {@link FactoryCore.FactoryCoreBuild} copies the
  * result onto itself and decides when to scan again.
@@ -54,7 +67,9 @@ public class FactoryStructure{
         /** Structurally legal ring(s) exist for this core, but its arrow side faces no interior. */
         NOT_FACING_INSIDE,
         /** This core faces into two or more structurally legal rings at once. */
-        AMBIGUOUS_SPACE
+        AMBIGUOUS_SPACE,
+        /** The otherwise valid ring contains the complete outer rectangle of another formed factory. */
+        NESTED_FACTORY
     }
 
     /** One closed structure ring, in tile coordinates. */
@@ -419,6 +434,7 @@ public class FactoryStructure{
             infos[i] = info;
         }
         Result[] results = decideAll(infos);
+        applyNesting(results, members, mapWidth, mapHeight);
 
         Result leaderResult = null;
         for(int i = 0; i < members.size; i++){
@@ -450,6 +466,81 @@ public class FactoryStructure{
                 mapWidth, mapHeight, start.x, start.y);
         }
         return leaderResult;
+    }
+
+    /**
+     * Rejects only the containing members of a component and leaves the
+     * contained ones untouched. Candidate rings are resolved from smallest to
+     * largest because containment always gives the inner factory a smaller
+     * area, so an inner result is final before an outer ring reads it.
+     */
+    private static void applyNesting(Result[] results, Seq<Building> members,
+                                     int mapWidth, int mapHeight){
+        java.util.IdentityHashMap<Building, Result> componentResults =
+            new java.util.IdentityHashMap<>();
+        java.util.ArrayList<Integer> order = new java.util.ArrayList<>();
+        for(int i = 0; i < members.size; i++){
+            componentResults.put(members.get(i), results[i]);
+            Result result = results[i];
+            if(result != null && result.formed) order.add(i);
+        }
+        order.sort((a, b) -> {
+            Result first = results[a], second = results[b];
+            int compared = Integer.compare(first.width * first.height, second.width * second.height);
+            if(compared != 0) return compared;
+            compared = Integer.compare(first.x, second.x);
+            return compared != 0 ? compared : Integer.compare(first.y, second.y);
+        });
+        for(int index : order){
+            Result ring = results[index];
+            if(!containsFormedFactory(ring, componentResults, mapWidth, mapHeight)) continue;
+            results[index] = new Result(false, FailReason.NESTED_FACTORY,
+                ring.x, ring.y, ring.width, ring.height);
+            componentResults.put(members.get(index), results[index]);
+        }
+    }
+
+    /**
+     * Whether any actually formed factory has its complete outer rectangle in
+     * {@code ring}'s interior. Cores of this component use the already resolved
+     * results; any other core is evaluated through the normal scan, which is
+     * safe because a disconnected component inside the interior cannot contain
+     * the current ring, so recursion only moves to strictly smaller factories.
+     */
+    private static boolean containsFormedFactory(Result ring,
+                                                 java.util.IdentityHashMap<Building, Result> componentResults,
+                                                 int mapWidth, int mapHeight){
+        int innerLeft = ring.x + thickness, innerBottom = ring.y + thickness;
+        int innerRight = ring.x + ring.width - thickness - 1;
+        int innerTop = ring.y + ring.height - thickness - 1;
+        if(innerLeft > innerRight || innerBottom > innerTop) return false;
+
+        ObjectSet<Building> seen = new ObjectSet<>();
+        for(int y = Math.max(0, innerBottom); y <= Math.min(mapHeight - 1, innerTop); y++){
+            for(int x = Math.max(0, innerLeft); x <= Math.min(mapWidth - 1, innerRight); x++){
+                Tile tile = world.tile(x, y);
+                if(tile == null) continue;
+                Building candidate = tile.build;
+                if(candidate == null || candidate.tile != tile
+                    || !(candidate.block instanceof FactoryCore) || !seen.add(candidate)) continue;
+
+                int size = candidate.block.size;
+                if(candidate.tile.x < innerLeft || candidate.tile.y < innerBottom
+                    || candidate.tile.x + size - 1 > innerRight
+                    || candidate.tile.y + size - 1 > innerTop) continue;
+
+                Result inner = componentResults.containsKey(candidate)
+                    ? componentResults.get(candidate)
+                    : scan(candidate);
+                if(inner == null || !inner.formed) continue;
+                if(inner.x >= innerLeft && inner.y >= innerBottom
+                    && inner.x + inner.width - 1 <= innerRight
+                    && inner.y + inner.height - 1 <= innerTop){
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void setBaseDependency(Dependency dependency, int coreX, int coreY,

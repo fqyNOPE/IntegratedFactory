@@ -127,6 +127,14 @@ def criteria():
                 "structure.test_band_core_rotation_conflicts",
                 "structure.test_shared_ring_orientation_isolation",
                 "structure.test_ambiguous_space_decision_is_world_free",
+                # #65: formed factories may not be nested inside another interior
+                "structure.test_nested_outer_built_after_inner",
+                "structure.test_nested_inner_built_after_outer",
+                "structure.test_nested_recovery_remove_rotate_reform",
+                "structure.test_nested_unformed_inner_does_not_trigger",
+                "structure.test_nested_shared_and_adjacent_factories_form",
+                "structure.test_nested_same_component_ring",
+                "structure.test_nested_multilayer_outer_contains_deepest",
             ),
             checks=(
                 "structure.8x8.formed",
@@ -215,6 +223,19 @@ def criteria():
                 "structure.decision.ambiguous-reason",
                 "structure.decision.other-manager-formed",
                 "structure.decision.two-managers-0-reason",
+                "structure.nested-inner-first.inner-still-formed",
+                "structure.nested-inner-first.outer-reason",
+                "structure.nested-outer-first.inner-formed",
+                "structure.nested-outer-first.outer-reason-after",
+                "structure.nested-recovery.rotated-outer-formed",
+                "structure.nested-unformed.gap-outer-reason",
+                "structure.nested-unformed.interior-shell-outer-reason",
+                "structure.nested-adjacent.left-formed",
+                "structure.nested-shared-band.right-formed",
+                "structure.nested-same-component.inner-formed",
+                "structure.nested-same-component.outer-reason",
+                "structure.nested-chain.outer-reason",
+                "structure.nested-broken-middle.outer-reason",
             ),
         ),
         Criterion(
@@ -227,6 +248,7 @@ def criteria():
                 "power.test_power_core_neutral",
                 "power.test_power_laser_insulated",
                 "power.test_power_orientation_rotation",
+                "power.test_power_shared_boundary_isolation",
                 "visual.test_visual_status",
             ),
             checks=(
@@ -236,6 +258,8 @@ def criteria():
                 "power_core.press-powered",
                 "power_rotation.turned-reason",
                 "power_rotation.restored-powered",
+                "power_shared_boundary.top-separate",
+                "power_shared_boundary.bottom-separate",
                 "visual_status.probe.node-autolink",
                 "visual_status.probe.node-autolink-neutral",
             ),
@@ -255,6 +279,7 @@ def criteria():
                 "items.test_item_batch_each_path",
                 "items.test_item_feed_fair_batch",
                 "items.test_item_collect_batch",
+                "items.test_item_shared_boundary_isolation",
                 # task #35: threshold-gated core-to-output delivery
                 "items.test_item_output_threshold",
                 "items.test_item_output_internal_first",
@@ -420,6 +445,8 @@ def criteria():
                 "item_fair.enough-first-full",
                 "item_fair.redistribute-unused-share",
                 "item_collect_batch.room-factory-7",
+                "item_shared_boundary.top-keeps-copper",
+                "item_shared_boundary.bottom-keeps-lead",
             ),
         ),
         Criterion(
@@ -434,6 +461,7 @@ def criteria():
                 # #48: unbounded per-tick batches, fair feeding and batch collection
                 "liquids.test_liquid_batch_each_path",
                 "liquids.test_liquid_feed_fair_batch",
+                "liquids.test_liquid_shared_boundary_isolation",
                 # task #35: threshold-gated core-to-output delivery
                 "liquids.test_liquid_output_threshold",
                 "liquids.test_liquid_output_internal_first",
@@ -471,13 +499,19 @@ def criteria():
                 "liquid_fair.short-c",
                 "liquid_fair.enough-a",
                 "liquid_fair.redistribute-unused-share",
+                "liquid_shared_boundary.top-keeps-water",
+                "liquid_shared_boundary.bottom-keeps-ozone",
             ),
         ),
         Criterion(
             number="AC-7",
             kind="headless 断言",
             command="python verification/run.py reload",
-            tests=("reload.test_save_reload", "reload.test_save_reload_orientation"),
+            tests=(
+                "reload.test_save_reload",
+                "reload.test_save_reload_orientation",
+                "reload.test_save_reload_nested_factory",
+            ),
             checks=(
                 "reload.formed",
                 "reload.core-items-total",
@@ -485,6 +519,10 @@ def criteria():
                 "reload.liquid-filter",
                 "reload_orientation.loaded-reason",
                 "reload_orientation.rotated-formed",
+                "reload_nested.before-outer-reason",
+                "reload_nested.after-outer-reason",
+                "reload_nested.after-inner-formed",
+                "reload_nested.removed-outer-formed",
             ),
         ),
         Criterion(

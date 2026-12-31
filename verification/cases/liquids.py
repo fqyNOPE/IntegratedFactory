@@ -1143,3 +1143,43 @@ def test_liquid_feed_fair_batch(fx):
     check_close("liquid_fair.team-enemy-receives-none", supply_water(fx, SUPPLY_B), 0.0, tolerance=0.05)
     check_close("liquid_fair.team-core-empty",
                 liquid(fx.building(*SUPPLY_CORE_ANCHOR), WATER), 0.0, tolerance=0.05)
+
+
+def test_liquid_shared_boundary_isolation(fx):
+    """Two stacked factories sharing a band keep their own liquid inputs and core stock."""
+    fx.reset(48, 48)
+    for origin_y in (4, 10):
+        for dx in range(SIZE):
+            for dy in range(SIZE):
+                if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                    fx.place(ORIGIN[0] + dx, origin_y + dy, SHELL)
+    top = (4, 7)
+    bottom = (4, 13)
+    top_port = (8, 4)
+    bottom_port = (8, 16)
+    fx.place(top[0], top[1], CORE, rotation=0)
+    fx.place(bottom[0], bottom[1], CORE, rotation=0)
+    fx.place(top_port[0], top_port[1], LIQUID_INPUT)
+    fx.place(bottom_port[0], bottom_port[1], LIQUID_INPUT)
+    fx.tick(1)
+    for label, anchor, rect in (("top", top, (4, 4, 8, 8)), ("bottom", bottom, (4, 10, 8, 8))):
+        state = fx.building(anchor[0], anchor[1],
+                            fields=("formed", "failReason", "boundsX", "boundsY",
+                                    "boundsWidth", "boundsHeight"))["fields"]
+        check(f"liquid_shared_boundary.{label}-formed", state["formed"], True)
+        check(f"liquid_shared_boundary.{label}-reason", state["failReason"], "NONE")
+        check(f"liquid_shared_boundary.{label}-bounds",
+              (state["boundsX"], state["boundsY"], state["boundsWidth"], state["boundsHeight"]),
+              rect)
+
+    fx.set(top_port[0], top_port[1], liquids={WATER: 10})
+    fx.set(bottom_port[0], bottom_port[1], liquids={OZONE: 10})
+    fx.tick(1)
+    check_close("liquid_shared_boundary.top-keeps-water",
+                liquid(fx.building(top[0], top[1]), WATER), 10.0, tolerance=0.05)
+    check_close("liquid_shared_boundary.top-has-no-ozone",
+                liquid(fx.building(top[0], top[1]), OZONE), 0.0, tolerance=0.05)
+    check_close("liquid_shared_boundary.bottom-keeps-ozone",
+                liquid(fx.building(bottom[0], bottom[1]), OZONE), 10.0, tolerance=0.05)
+    check_close("liquid_shared_boundary.bottom-has-no-water",
+                liquid(fx.building(bottom[0], bottom[1]), WATER), 0.0, tolerance=0.05)

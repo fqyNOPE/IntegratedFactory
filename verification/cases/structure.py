@@ -59,6 +59,7 @@ INTERIOR_BLOCK = "INTERIOR_BLOCK"
 CORE_OFF_FRAME = "CORE_OFF_FRAME"
 NOT_FACING_INSIDE = "NOT_FACING_INSIDE"
 AMBIGUOUS_SPACE = "AMBIGUOUS_SPACE"
+NESTED_FACTORY = "NESTED_FACTORY"
 
 # Mindustry's four-way rotation: 0 east, 1 north, 2 west, 3 south.
 EAST = 0
@@ -2278,3 +2279,279 @@ def test_ambiguous_space_decision_is_world_free(fx):
     check("structure.decision.not-facing-reason", not_facing["failReason"], NOT_FACING_INSIDE)
     check("structure.decision.not-facing-bounds",
           [not_facing["x"], not_facing["y"], not_facing["width"], not_facing["height"]], ring_b)
+
+
+# ---------------------------------------------------------------------------
+# No formed factory inside another formed factory (#65)
+#
+# An inner factory's two-tile band must be built from ports and cores here:
+# integrated shells in the outer interior remain an INTERIOR_BLOCK, so a shell
+# band would test the older rule instead of the new nesting ownership rule.
+# ---------------------------------------------------------------------------
+
+
+def place_port_factory(fx, x, y, size, anchor, rotation=EAST):
+    """Builds a factory whose two-tile band uses ports, then places its core."""
+    for cell in frame_cells(x, y, size, size):
+        fx.place(cell[0], cell[1], ITEM_INPUT)
+    fx.place(anchor[0], anchor[1], CORE, rotation=rotation)
+
+
+def place_nested_outer(fx, x=4, y=4, size=16, anchor=(4, 7), rotation=EAST):
+    """Builds a shell-band outer factory around an already placed inner one."""
+    place_frame(fx, x, y, size, size)
+    fx.place(anchor[0], anchor[1], CORE, rotation=rotation)
+
+
+def test_nested_outer_built_after_inner(fx):
+    """A later outer factory fails NESTED_FACTORY while the inner one keeps forming."""
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    check("structure.nested-inner-first.inner-formed", inner["formed"], True)
+    check("structure.nested-inner-first.inner-reason", inner["failReason"], NONE)
+    check("structure.nested-inner-first.inner-bounds", bounds(inner), (8, 8, 8, 8))
+
+    place_nested_outer(fx)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-inner-first.inner-still-formed", inner["formed"], True)
+    check("structure.nested-inner-first.inner-still-reason", inner["failReason"], NONE)
+    check("structure.nested-inner-first.outer-formed", outer["formed"], False)
+    check("structure.nested-inner-first.outer-reason", outer["failReason"], NESTED_FACTORY)
+    check("structure.nested-inner-first.outer-bounds", bounds(outer), (4, 4, 16, 16))
+
+
+def test_nested_inner_built_after_outer(fx):
+    """A formed outer fails on its next scan after a complete inner factory is built."""
+    fx.reset(48, 48)
+    place_nested_outer(fx)
+    fx.tick(1)
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-outer-first.outer-formed", outer["formed"], True)
+    check("structure.nested-outer-first.outer-reason", outer["failReason"], NONE)
+
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-outer-first.inner-formed", inner["formed"], True)
+    check("structure.nested-outer-first.inner-reason", inner["failReason"], NONE)
+    check("structure.nested-outer-first.inner-bounds", bounds(inner), (8, 8, 8, 8))
+    check("structure.nested-outer-first.outer-formed-after", outer["formed"], False)
+    check("structure.nested-outer-first.outer-reason-after", outer["failReason"], NESTED_FACTORY)
+    check("structure.nested-outer-first.outer-bounds", bounds(outer), (4, 4, 16, 16))
+
+
+def test_nested_recovery_remove_rotate_reform(fx):
+    """Rotating or removing the inner factory restores the outer on the next normal scan."""
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-recovery.initial-inner-formed", inner["formed"], True)
+    check("structure.nested-recovery.initial-outer-reason", outer["failReason"], NESTED_FACTORY)
+
+    fx.rotate(8, 11, WEST)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-recovery.rotated-inner-formed", inner["formed"], False)
+    check("structure.nested-recovery.rotated-inner-reason", inner["failReason"], NOT_FACING_INSIDE)
+    check("structure.nested-recovery.rotated-outer-formed", outer["formed"], True)
+    check("structure.nested-recovery.rotated-outer-reason", outer["failReason"], NONE)
+    check("structure.nested-recovery.rotated-outer-bounds", bounds(outer), (4, 4, 16, 16))
+
+    fx.rotate(8, 11, EAST)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-recovery.reformed-inner-formed", inner["formed"], True)
+    check("structure.nested-recovery.reformed-outer-reason", outer["failReason"], NESTED_FACTORY)
+
+    fx.remove(8, 11)
+    fx.tick(1)
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-recovery.removed-inner-core-gone", fx.read(8, 11)["block"], "air")
+    check("structure.nested-recovery.removed-outer-formed", outer["formed"], True)
+    check("structure.nested-recovery.removed-outer-reason", outer["failReason"], NONE)
+
+    fx.place(8, 11, CORE, rotation=EAST)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-recovery.rebuilt-inner-formed", inner["formed"], True)
+    check("structure.nested-recovery.rebuilt-outer-reason", outer["failReason"], NESTED_FACTORY)
+
+
+def test_nested_unformed_inner_does_not_trigger(fx):
+    """Broken, undersized, misoriented or multiply-owned inner factories do not nest."""
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx)
+    fx.tick(1)
+    check("structure.nested-unformed.initial-outer-reason",
+          core_state(fx, (4, 7))["failReason"], NESTED_FACTORY)
+
+    fx.remove(15, 15)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-unformed.gap-inner-formed", inner["formed"], False)
+    check("structure.nested-unformed.gap-inner-failed", inner["failReason"] != NONE, True)
+    check("structure.nested-unformed.gap-outer-formed", outer["formed"], True)
+    check("structure.nested-unformed.gap-outer-reason", outer["failReason"], NONE)
+    fx.place(15, 15, ITEM_INPUT)
+    fx.tick(1)
+    check("structure.nested-unformed.gap-restored-outer-reason",
+          core_state(fx, (4, 7))["failReason"], NESTED_FACTORY)
+
+    fx.reset(48, 48)
+    place_nested_outer(fx)
+    place_port_factory(fx, 8, 8, 5, (8, 10))
+    fx.tick(1)
+    inner = core_state(fx, (8, 10))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-unformed.size-inner-formed", inner["formed"], False)
+    check("structure.nested-unformed.size-inner-reason", inner["failReason"], SIZE_OUT_OF_RANGE)
+    check("structure.nested-unformed.size-outer-formed", outer["formed"], True)
+    check("structure.nested-unformed.size-outer-reason", outer["failReason"], NONE)
+
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx)
+    fx.tick(1)
+    fx.rotate(8, 11, WEST)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-unformed.facing-inner-reason",
+          inner["failReason"], NOT_FACING_INSIDE)
+    check("structure.nested-unformed.facing-outer-reason", outer["failReason"], NONE)
+
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx)
+    fx.tick(1)
+    fx.place(14, 10, CORE, rotation=WEST)
+    fx.tick(1)
+    first = core_state(fx, (8, 11))
+    second = core_state(fx, (14, 10))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-unformed.managers-first-formed", first["formed"], False)
+    check("structure.nested-unformed.managers-first-reason", first["failReason"], MULTIPLE_CORES)
+    check("structure.nested-unformed.managers-second-formed", second["formed"], False)
+    check("structure.nested-unformed.managers-second-reason", second["failReason"], MULTIPLE_CORES)
+    check("structure.nested-unformed.managers-outer-formed", outer["formed"], True)
+    check("structure.nested-unformed.managers-outer-reason", outer["failReason"], NONE)
+    fx.remove(14, 10)
+    for x in (14, 15):
+        for y in (10, 11):
+            fx.place(x, y, ITEM_INPUT)
+    fx.tick(1)
+    check("structure.nested-unformed.managers-restored-inner-formed",
+          core_state(fx, (8, 11))["formed"], True)
+    check("structure.nested-unformed.managers-restored-outer-reason",
+          core_state(fx, (4, 7))["failReason"], NESTED_FACTORY)
+
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx)
+    fx.tick(1)
+    fx.place(6, 6, SHELL)
+    fx.tick(1)
+    inner = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 7))
+    check("structure.nested-unformed.interior-shell-inner-formed", inner["formed"], True)
+    check("structure.nested-unformed.interior-shell-outer-formed", outer["formed"], False)
+    check("structure.nested-unformed.interior-shell-outer-reason",
+          outer["failReason"], INTERIOR_BLOCK)
+
+
+def test_nested_shared_and_adjacent_factories_form(fx):
+    """Adjacent rectangles and rectangles sharing a band or a port are not nested."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    place_frame(fx, 12, 4, 8, 8)
+    fx.place(4, 7, CORE, rotation=EAST)
+    fx.place(14, 4, CORE, rotation=NORTH)
+    fx.tick(1)
+    left = core_state(fx, (4, 7))
+    right = core_state(fx, (14, 4))
+    check("structure.nested-adjacent.left-formed", left["formed"], True)
+    check("structure.nested-adjacent.left-reason", left["failReason"], NONE)
+    check("structure.nested-adjacent.left-bounds", bounds(left), (4, 4, 8, 8))
+    check("structure.nested-adjacent.right-formed", right["formed"], True)
+    check("structure.nested-adjacent.right-reason", right["failReason"], NONE)
+    check("structure.nested-adjacent.right-bounds", bounds(right), (12, 4, 8, 8))
+
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8)
+    place_frame(fx, 10, 4, 8, 8)
+    fx.place(4, 7, CORE, rotation=EAST)
+    fx.place(14, 4, CORE, rotation=NORTH)
+    fx.place(10, 8, ITEM_INPUT)
+    fx.tick(1)
+    left = core_state(fx, (4, 7))
+    right = core_state(fx, (14, 4))
+    check("structure.nested-shared-band.left-formed", left["formed"], True)
+    check("structure.nested-shared-band.left-reason", left["failReason"], NONE)
+    check("structure.nested-shared-band.right-formed", right["formed"], True)
+    check("structure.nested-shared-band.right-reason", right["failReason"], NONE)
+    check("structure.nested-shared-band.left-bounds", bounds(left), (4, 4, 8, 8))
+    check("structure.nested-shared-band.right-bounds", bounds(right), (10, 4, 8, 8))
+
+
+def test_nested_same_component_ring(fx):
+    """An inner factory touching the outer band is nested even in one frame component."""
+    fx.reset(48, 48)
+    place_nested_outer(fx, 4, 4, 18, (20, 6), WEST)
+    place_port_factory(fx, 6, 8, 8, (6, 10), EAST)
+    fx.tick(1)
+    inner = core_state(fx, (6, 10))
+    outer = core_state(fx, (20, 6))
+    check("structure.nested-same-component.inner-formed", inner["formed"], True)
+    check("structure.nested-same-component.inner-reason", inner["failReason"], NONE)
+    check("structure.nested-same-component.inner-bounds", bounds(inner), (6, 8, 8, 8))
+    check("structure.nested-same-component.outer-formed", outer["formed"], False)
+    check("structure.nested-same-component.outer-reason", outer["failReason"], NESTED_FACTORY)
+    check("structure.nested-same-component.outer-bounds", bounds(outer), (4, 4, 18, 18))
+
+
+def test_nested_multilayer_outer_contains_deepest(fx):
+    """The outer fails for a formed deepest factory even when the middle is unformed."""
+    fx.reset(64, 64)
+    place_nested_outer(fx, 4, 4, 26, (4, 10))
+    place_port_factory(fx, 8, 8, 12, (8, 11))
+    place_port_factory(fx, 11, 11, 6, (11, 13))
+    fx.tick(1)
+    deepest = core_state(fx, (11, 13))
+    middle = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 10))
+    check("structure.nested-chain.deepest-formed", deepest["formed"], True)
+    check("structure.nested-chain.deepest-reason", deepest["failReason"], NONE)
+    check("structure.nested-chain.deepest-bounds", bounds(deepest), (11, 11, 6, 6))
+    check("structure.nested-chain.middle-formed", middle["formed"], False)
+    check("structure.nested-chain.middle-reason", middle["failReason"], NESTED_FACTORY)
+    check("structure.nested-chain.outer-formed", outer["formed"], False)
+    check("structure.nested-chain.outer-reason", outer["failReason"], NESTED_FACTORY)
+    check("structure.nested-chain.outer-bounds", bounds(outer), (4, 4, 26, 26))
+
+    fx.reset(64, 64)
+    place_nested_outer(fx, 4, 4, 26, (4, 10))
+    place_port_factory(fx, 8, 8, 12, (8, 11))
+    place_port_factory(fx, 11, 11, 6, (11, 13))
+    fx.remove(19, 19)
+    fx.tick(1)
+    deepest = core_state(fx, (11, 13))
+    middle = core_state(fx, (8, 11))
+    outer = core_state(fx, (4, 10))
+    check("structure.nested-broken-middle.deepest-formed", deepest["formed"], True)
+    check("structure.nested-broken-middle.middle-formed", middle["formed"], False)
+    check("structure.nested-broken-middle.middle-failed", middle["failReason"] != NONE, True)
+    check("structure.nested-broken-middle.outer-formed", outer["formed"], False)
+    check("structure.nested-broken-middle.outer-reason", outer["failReason"], NESTED_FACTORY)

@@ -32,8 +32,9 @@ import mindustry.world.Tile;
  * <p>For a formed core the box is the candidate/prefix window around the anchor:
  * {@code [x-maxSize, x+maxSize] x [y-maxSize, y+maxSize]}, clipped to the map. That includes the one
  * extra anchor column/row outside the prefix window used to find a neighbouring
- * core, and covers a formed core's scan. An unformed core's full invalidation
- * range is wider: {@link FactoryCore.FactoryCoreBuild} also keeps the
+ * core, and covers a formed core's scan, including any nested factory whose
+ * complete outer rectangle must lie inside its interior. A core with no
+ * decided candidate has a wider invalidation range: {@link FactoryCore.FactoryCoreBuild} also keeps the
  * {@link FactoryStructure.Dependency} reported by its last scan (the fallback
  * BFS bounding box plus an adjacent ring) and passes both ranges to
  * {@link #changedWithinBox}.

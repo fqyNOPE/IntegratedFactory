@@ -177,3 +177,61 @@ def test_save_reload_orientation(fx):
     state = fx.building(anchor[0], anchor[1], fields=("formed", "failReason"))["fields"]
     check("reload_orientation.rotated-formed", state["formed"], True)
     check("reload_orientation.rotated-reason", state["failReason"], "NONE")
+
+
+def test_save_reload_nested_factory(fx):
+    """Reloading re-evaluates nesting from the world; no saved formed flag migrates."""
+    fx.reset(48, 48)
+    for dx in range(16):
+        for dy in range(16):
+            if dx < 2 or dy < 2 or dx >= 14 or dy >= 14:
+                fx.place(4 + dx, 4 + dy, SHELL)
+    fx.place(4, 7, CORE, rotation=0)
+    for x in range(8, 16):
+        for y in range(8, 16):
+            if x < 10 or y < 10 or x >= 14 or y >= 14:
+                fx.place(x, y, ITEM_INPUT)
+    inner_anchor = (8, 11)
+    fx.place(inner_anchor[0], inner_anchor[1], CORE, rotation=0)
+    fx.tick(1)
+
+    outer_before = fx.building(4, 7, fields=("formed", "failReason"))["fields"]
+    inner_before = fx.building(inner_anchor[0], inner_anchor[1],
+                               fields=("formed", "failReason", "boundsX", "boundsY",
+                                       "boundsWidth", "boundsHeight"))["fields"]
+    check("reload_nested.before-outer-formed", outer_before["formed"], False)
+    check("reload_nested.before-outer-reason", outer_before["failReason"], "NESTED_FACTORY")
+    check("reload_nested.before-inner-formed", inner_before["formed"], True)
+    check("reload_nested.before-inner-reason", inner_before["failReason"], "NONE")
+    check("reload_nested.before-inner-bounds",
+          (inner_before["boundsX"], inner_before["boundsY"],
+           inner_before["boundsWidth"], inner_before["boundsHeight"]), (8, 8, 8, 8))
+
+    saved = fx.save("reload-nested")
+    check_true("reload_nested.save-written", saved["size"] > 0)
+    loaded = fx.load("reload-nested")
+    check("reload_nested.load-state", loaded["state"], "playing")
+    outer_probe = fx.building(4, 7, fields=PROBE_FIELDS)["fields"]
+    check("reload_nested.loaded-scan-count-reset", outer_probe["scanCount"], 0)
+    check("reload_nested.loaded-last-change-armed", outer_probe["lastChange"], -2)
+    fx.tick(2)
+
+    outer_after = fx.building(4, 7, fields=("formed", "failReason"))["fields"]
+    inner_after = fx.building(inner_anchor[0], inner_anchor[1],
+                              fields=("formed", "failReason", "boundsX", "boundsY",
+                                      "boundsWidth", "boundsHeight"))["fields"]
+    check("reload_nested.after-outer-formed", outer_after["formed"], False)
+    check("reload_nested.after-outer-reason", outer_after["failReason"], "NESTED_FACTORY")
+    check("reload_nested.after-inner-formed", inner_after["formed"], True)
+    check("reload_nested.after-inner-reason", inner_after["failReason"], "NONE")
+    check("reload_nested.after-inner-bounds",
+          (inner_after["boundsX"], inner_after["boundsY"],
+           inner_after["boundsWidth"], inner_after["boundsHeight"]), (8, 8, 8, 8))
+
+    for x in range(8, 16):
+        for y in range(8, 16):
+            fx.remove(x, y)
+    fx.tick(1)
+    outer_recovered = fx.building(4, 7, fields=("formed", "failReason"))["fields"]
+    check("reload_nested.removed-outer-formed", outer_recovered["formed"], True)
+    check("reload_nested.removed-outer-reason", outer_recovered["failReason"], "NONE")

@@ -1950,3 +1950,41 @@ def test_item_collect_batch(fx):
     fx.tick(1)
     check("item_collect_batch.full-next-core", held(fx, SUPPLY_CORE_ANCHOR, GRAPHITE), 100)
     check("item_collect_batch.full-next-factory", held(fx, SUPPLY_PRESS_A, GRAPHITE), 7)
+
+
+def test_item_shared_boundary_isolation(fx):
+    """Two stacked factories sharing a band keep their own inputs and core stock."""
+    fx.reset(48, 48)
+    for origin_y in (4, 10):
+        for dx in range(SIZE):
+            for dy in range(SIZE):
+                if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                    fx.place(ORIGIN[0] + dx, origin_y + dy, SHELL)
+    top = (4, 7)
+    bottom = (4, 13)
+    top_port = (8, 4)
+    bottom_port = (8, 16)
+    fx.place(top[0], top[1], CORE, rotation=0)
+    fx.place(bottom[0], bottom[1], CORE, rotation=0)
+    fx.place(top_port[0], top_port[1], ITEM_INPUT)
+    fx.place(bottom_port[0], bottom_port[1], ITEM_INPUT)
+    fx.tick(1)
+    for label, anchor, rect in (("top", top, (4, 4, 8, 8)), ("bottom", bottom, (4, 10, 8, 8))):
+        state = fx.building(anchor[0], anchor[1],
+                            fields=("formed", "failReason", "boundsX", "boundsY",
+                                    "boundsWidth", "boundsHeight"))["fields"]
+        check(f"item_shared_boundary.{label}-formed", state["formed"], True)
+        check(f"item_shared_boundary.{label}-reason", state["failReason"], "NONE")
+        check(f"item_shared_boundary.{label}-bounds",
+              (state["boundsX"], state["boundsY"], state["boundsWidth"], state["boundsHeight"]),
+              rect)
+
+    fx.set(top_port[0], top_port[1], items={"copper": 10})
+    fx.set(bottom_port[0], bottom_port[1], items={"lead": 10})
+    fx.tick(1)
+    top_items = fx.building(top[0], top[1])["items"]
+    bottom_items = fx.building(bottom[0], bottom[1])["items"]
+    check("item_shared_boundary.top-keeps-copper", top_items.get("copper", 0), 10)
+    check("item_shared_boundary.top-has-no-lead", top_items.get("lead", 0), 0)
+    check("item_shared_boundary.bottom-keeps-lead", bottom_items.get("lead", 0), 10)
+    check("item_shared_boundary.bottom-has-no-copper", bottom_items.get("copper", 0), 0)

@@ -107,7 +107,7 @@ public class FactoryCore extends Block{
     public class FactoryCoreBuild extends Building{
         /** Whether the last scan found a formed structure. */
         public boolean formed;
-        /** Why the last scan failed; {@code NONE} when {@link #formed}. */
+        /** Why the last scan failed; {@code NONE} when {@link #formed}, including NESTED_FACTORY for a containing factory. */
         public FactoryStructure.FailReason failReason = FactoryStructure.FailReason.NONE;
         /** Bounding box of the connected structure from the last scan; zero before the first scan. */
         public int boundsX, boundsY, boundsWidth, boundsHeight;
@@ -426,6 +426,8 @@ public class FactoryCore extends Block{
             feedFxActive.clear();
             collectFxActive.clear();
             clearRouting();
+            //formation, including whether another formed factory is nested inside,
+            //is rebuilt from the loaded world on the next scan rather than saved
             lastChange = -2;
             seenRevision = -1;
             seenEpoch = -1;

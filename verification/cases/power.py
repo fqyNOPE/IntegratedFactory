@@ -251,3 +251,45 @@ def test_power_orientation_rotation(fx):
     check("power_rotation.restored-joined", power(fx, PRESS_ANCHOR)["graph"],
           power(fx, CORE_ANCHOR)["graph"])
     check("power_rotation.restored-powered", power(fx, PRESS_ANCHOR)["status"] > 0, True)
+
+
+def test_power_shared_boundary_isolation(fx):
+    """Two stacked factories sharing a band stay formed with separate power graphs."""
+    fx.reset(48, 48)
+    for origin_y in (4, 10):
+        for dx in range(SIZE):
+            for dy in range(SIZE):
+                if dx < BAND or dy < BAND or dx >= SIZE - BAND or dy >= SIZE - BAND:
+                    fx.place(ORIGIN[0] + dx, origin_y + dy, SHELL)
+    top = (4, 7)
+    bottom = (4, 13)
+    top_press = (8, 7)
+    bottom_press = (8, 13)
+    fx.place(top[0], top[1], CORE, rotation=0)
+    fx.place(bottom[0], bottom[1], CORE, rotation=0)
+    fx.place(top_press[0], top_press[1], PRESS)
+    fx.place(bottom_press[0], bottom_press[1], PRESS)
+    fx.place(3, 7, POWER_SOURCE)
+    fx.place(3, 13, POWER_SOURCE)
+    fx.tick(1)
+
+    for label, anchor, rect in (("top", top, (4, 4, 8, 8)), ("bottom", bottom, (4, 10, 8, 8))):
+        state = fx.building(anchor[0], anchor[1],
+                            fields=("formed", "failReason", "boundsX", "boundsY",
+                                    "boundsWidth", "boundsHeight"))["fields"]
+        check(f"power_shared_boundary.{label}-formed", state["formed"], True)
+        check(f"power_shared_boundary.{label}-reason", state["failReason"], "NONE")
+        check(f"power_shared_boundary.{label}-bounds",
+              (state["boundsX"], state["boundsY"], state["boundsWidth"], state["boundsHeight"]),
+              rect)
+
+    fx.tick(5)
+    check("power_shared_boundary.top-joined", power(fx, top_press)["graph"], power(fx, top)["graph"])
+    check("power_shared_boundary.bottom-joined",
+          power(fx, bottom_press)["graph"], power(fx, bottom)["graph"])
+    check("power_shared_boundary.top-separate",
+          power(fx, top_press)["graph"] != power(fx, bottom)["graph"], True)
+    check("power_shared_boundary.bottom-separate",
+          power(fx, bottom_press)["graph"] != power(fx, top)["graph"], True)
+    check("power_shared_boundary.top-powered", power(fx, top_press)["status"] > 0, True)
+    check("power_shared_boundary.bottom-powered", power(fx, bottom_press)["status"] > 0, True)
