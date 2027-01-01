@@ -22,7 +22,7 @@ direction is first observed on the same team, then with the target on ``crux``
 while the core stays on ``sharded``, then again after switching back.
 """
 
-from verification.lib.checks import check, check_close
+from verification.lib.checks import check, check_close, check_true
 
 PREFIX = "integrated-factory-"
 
@@ -3477,3 +3477,596 @@ def test_structure_multiple_legal_rings_one_facing(fx):
           reference["firstFacing"], [66, 60, 8, 8])
     _assert_facing_candidate_fields("structure.multi-legal.one-facing.compare",
                                     production, reference)
+
+
+# ---------------------------------------------------------------------------
+# Independent acceptance for the structure evaluation optimization (task #71)
+#
+# The production algorithm is already complete and green; this block adds no
+# red state. It re-checks the roadmap's count bounds against the saved
+# 7389c14 baseline (99,225 geometry checks, 3,481 union prefix cells, three
+# Rings and 16 nesting tiles for a single 8x8 core) and compares the complete
+# observable result (formed, failReason, bounds and dependency box) of every
+# required semantic scenario with a literal snapshot produced by the baseline
+# commit + the same scenario builders. Ownership is observed through which
+# formed core owns which bounds; the world-free decision interface is
+# compared with its exact baseline result.
+# ---------------------------------------------------------------------------
+
+
+def _acceptance_state(formed, reason, bounds_value, dependency):
+    x, y, width, height = bounds_value
+    min_x, min_y, max_x, max_y = dependency
+    return {
+        "formed": formed,
+        "failReason": reason,
+        "boundsX": x,
+        "boundsY": y,
+        "boundsWidth": width,
+        "boundsHeight": height,
+        "dependencyMinX": min_x,
+        "dependencyMinY": min_y,
+        "dependencyMaxX": max_x,
+        "dependencyMaxY": max_y,
+    }
+
+
+ACCEPTANCE_STATE_FIELDS = (
+    "formed", "failReason", "boundsX", "boundsY", "boundsWidth", "boundsHeight",
+    "dependencyMinX", "dependencyMinY", "dependencyMaxX", "dependencyMaxY",
+)
+
+ACCEPTANCE_BASELINE_STATES = {
+    "facing": {
+        "core": _acceptance_state(True, NONE, (60, 60, 8, 8), (34, 37, 86, 89)),
+    },
+    "not_facing": {
+        "core": _acceptance_state(False, NOT_FACING_INSIDE, (60, 60, 8, 8), (34, 37, 86, 89)),
+    },
+    "no_legal": {
+        "core": _acceptance_state(False, CORE_OFF_FRAME, (60, 60, 2, 2), (34, 34, 86, 86)),
+    },
+    "shared_band_ports": {
+        "top": _acceptance_state(True, NONE, (60, 48, 8, 8), (34, 25, 86, 77)),
+        "bottom": _acceptance_state(True, NONE, (60, 54, 8, 8), (34, 31, 86, 83)),
+    },
+    "shell_2x2": {
+        "core": _acceptance_state(True, NONE, (60, 60, 8, 8), (34, 37, 86, 89)),
+    },
+    "two_managers": {
+        "lower": _acceptance_state(False, MULTIPLE_CORES, (60, 60, 8, 8), (36, 34, 88, 86)),
+        "upper": _acceptance_state(False, MULTIPLE_CORES, (60, 60, 8, 8), (36, 40, 88, 92)),
+    },
+    "rotation": {
+        "east": {"core": _acceptance_state(True, NONE, (60, 60, 8, 8), (34, 37, 86, 89))},
+        "west": {"core": _acceptance_state(False, NOT_FACING_INSIDE, (60, 60, 8, 8), (34, 37, 86, 89))},
+        "restored": {"core": _acceptance_state(True, NONE, (60, 60, 8, 8), (34, 37, 86, 89))},
+    },
+    "nested_cross": {
+        "inner": _acceptance_state(True, NONE, (8, 8, 8, 8), (0, 0, 34, 37)),
+        "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 16, 16), (0, 0, 30, 33)),
+    },
+    "nested_same_component": {
+        "inner": _acceptance_state(True, NONE, (6, 8, 8, 8), (0, 0, 32, 36)),
+        "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 18, 18), (0, 0, 46, 32)),
+    },
+    "multilayer": {
+        "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 26, 26), (0, 0, 30, 36)),
+        "middle": _acceptance_state(False, NESTED_FACTORY, (8, 8, 12, 12), (0, 0, 34, 37)),
+        "deepest": _acceptance_state(True, NONE, (11, 11, 6, 6), (0, 0, 37, 39)),
+    },
+    "broken_middle": {
+        "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 26, 26), (0, 0, 30, 36)),
+        "middle": _acceptance_state(False, CORE_OFF_FRAME, (4, 4, 26, 26), (0, 0, 34, 37)),
+        "deepest": _acceptance_state(True, NONE, (11, 11, 6, 6), (0, 0, 37, 39)),
+    },
+    "map_edge": {
+        "core": _acceptance_state(True, NONE, (0, 0, 8, 8), (0, 0, 26, 29)),
+    },
+    "map_scale": {
+        "48": {"core": _acceptance_state(True, NONE, (20, 20, 8, 8), (0, 0, 46, 47))},
+        "128": {"core": _acceptance_state(True, NONE, (60, 60, 8, 8), (34, 37, 86, 89))},
+        "256": {"core": _acceptance_state(True, NONE, (124, 124, 8, 8), (98, 101, 150, 153))},
+    },
+    "reload_formed": {
+        "before": {"core": _acceptance_state(True, NONE, (4, 4, 8, 8), (0, 0, 30, 33))},
+        "after": {"core": _acceptance_state(True, NONE, (4, 4, 8, 8), (0, 0, 30, 33))},
+    },
+    "reload_nested": {
+        "before": {
+            "inner": _acceptance_state(True, NONE, (8, 8, 8, 8), (0, 0, 34, 37)),
+            "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 16, 16), (0, 0, 30, 33)),
+        },
+        "after": {
+            "inner": _acceptance_state(True, NONE, (8, 8, 8, 8), (0, 0, 34, 37)),
+            "outer": _acceptance_state(False, NESTED_FACTORY, (4, 4, 16, 16), (0, 0, 30, 33)),
+        },
+    },
+}
+
+
+def _acceptance_snapshot(fx, anchors):
+    snapshot = {}
+    for label, anchor in anchors:
+        snapshot[label] = fx.building(
+            anchor[0], anchor[1], fields=ACCEPTANCE_STATE_FIELDS)["fields"]
+    return snapshot
+
+
+def _assert_acceptance_state(label, actual, expected):
+    for field in ACCEPTANCE_STATE_FIELDS:
+        check(f"{label}.{field}", actual[field], expected[field])
+
+
+def _assert_acceptance_snapshot(label, actual, expected):
+    for member, state in expected.items():
+        _assert_acceptance_state(f"{label}.{member}", actual[member], state)
+
+
+def test_structure_acceptance_facing_core(fx):
+    """A normal facing core keeps its 7389c14 result while staying in tier 1."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    fx.place(60, 63, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 63))])
+    _assert_acceptance_snapshot("structure.acceptance.facing", state,
+                                ACCEPTANCE_BASELINE_STATES["facing"])
+
+    probe = structure_probe(fx, (60, 63))
+    check_true("structure.acceptance.facing.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.facing.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.facing.failure", probe["failureGeometryChecked"], 0)
+    check_true("structure.acceptance.facing.total-at-most",
+               probe["geometryCandidatesChecked"] <= 4851)
+    check_true("structure.acceptance.facing.below-baseline-99225",
+               probe["geometryCandidatesChecked"] < 99225)
+    check_true("structure.acceptance.facing.prefix-at-most",
+               probe["prefixCellsBuilt"] <= 2704)
+    _assert_ring_budget("structure.acceptance.facing", [probe], 1)
+    reference = fx.structure_reference(60, 63)
+    production = fx.structure_production(60, 63)
+    check("structure.acceptance.facing.reference-facing", reference["facingCount"], 1)
+    _assert_facing_candidate_fields("structure.acceptance.facing.compare",
+                                    production, reference)
+
+
+def test_structure_acceptance_not_facing_legal_ring(fx):
+    """A legal but not facing ring stays within the 24,696 budget and skips tier 3."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    fx.place(60, 63, CORE, rotation=WEST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 63))])
+    _assert_acceptance_snapshot("structure.acceptance.not-facing", state,
+                                ACCEPTANCE_BASELINE_STATES["not_facing"])
+
+    probe = structure_probe(fx, (60, 63))
+    check_true("structure.acceptance.not-facing.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check_true("structure.acceptance.not-facing.other-positive",
+               probe["otherLegalGeometryChecked"] > 0)
+    check_true("structure.acceptance.not-facing.total-at-most",
+               probe["geometryCandidatesChecked"] <= 24696)
+    check_true("structure.acceptance.not-facing.other-at-most-19845",
+               probe["otherLegalGeometryChecked"] <= 19845)
+    check("structure.acceptance.not-facing.failure", probe["failureGeometryChecked"], 0)
+    check_true("structure.acceptance.not-facing.prefix-at-most",
+               probe["prefixCellsBuilt"] <= 2704)
+    _assert_ring_budget("structure.acceptance.not-facing", [probe], 1)
+    reference = fx.structure_reference(60, 63)
+    production = fx.structure_production(60, 63)
+    check("structure.acceptance.not-facing.reference-facing", reference["facingCount"], 0)
+    check_true("structure.acceptance.not-facing.reference-legal", reference["legalCount"] > 0)
+    _assert_legal_candidate_fields("structure.acceptance.not-facing.compare",
+                                   production, reference)
+
+
+def test_structure_acceptance_no_legal_ring(fx):
+    """Only a component without any legal ring pays the complete failure search."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    fx.place(60, 60, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 60))])
+    _assert_acceptance_snapshot("structure.acceptance.no-legal", state,
+                                ACCEPTANCE_BASELINE_STATES["no_legal"])
+
+    probe = structure_probe(fx, (60, 60))
+    check_true("structure.acceptance.no-legal.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check_true("structure.acceptance.no-legal.other-at-most-19845",
+               probe["otherLegalGeometryChecked"] <= 19845)
+    check_true("structure.acceptance.no-legal.failure-positive",
+               probe["failureGeometryChecked"] > 0)
+    check("structure.acceptance.no-legal.failure-old-search",
+          probe["failureGeometryChecked"], 99225)
+    check("structure.acceptance.no-legal.total", probe["geometryCandidatesChecked"], 123921)
+    check("structure.acceptance.no-legal.rings", probe["ringObjectsCreated"], 0)
+    check_true("structure.acceptance.no-legal.failure-was-reached",
+               probe["geometryCandidatesChecked"] > 24696)
+    reference = fx.structure_reference(60, 60)
+    production = fx.structure_production(60, 60)
+    check("structure.acceptance.no-legal.reference-legal", reference["legalCount"], 0)
+    check("structure.acceptance.no-legal.reference-failure", reference["hasFailure"], True)
+    _assert_legal_candidate_fields("structure.acceptance.no-legal.compare",
+                                   production, reference)
+    _assert_failure_candidate_fields("structure.acceptance.no-legal.failure-compare",
+                                     production, reference)
+
+
+def test_structure_acceptance_shared_band_ports_and_2x2_shell(fx):
+    """Shared bands with ports and 2x2 shells keep both baseline results at tier 1."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 48, 8, 8)
+    place_frame(fx, 60, 54, 8, 8)
+    fx.place(62, 54, ITEM_INPUT)
+    fx.place(63, 54, ITEM_OUTPUT)
+    fx.place(64, 54, LIQUID_INPUT)
+    fx.place(65, 54, LIQUID_OUTPUT)
+    fx.place(60, 51, CORE, rotation=EAST)
+    fx.place(60, 57, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("top", (60, 51)), ("bottom", (60, 57))])
+    _assert_acceptance_snapshot("structure.acceptance.shared-band", state,
+                                ACCEPTANCE_BASELINE_STATES["shared_band_ports"])
+    top, bottom = (structure_probe(fx, (60, 51)), structure_probe(fx, (60, 57)))
+    probes = [top, bottom]
+    check_true("structure.acceptance.shared-band.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 2 * 4851)
+    check("structure.acceptance.shared-band.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.shared-band.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    check_true("structure.acceptance.shared-band.prefix-at-most",
+               sum(p["prefixCellsBuilt"] for p in probes) <= 2 * 2704)
+    _assert_ring_budget("structure.acceptance.shared-band", probes, 2)
+    for label, anchor in (("top", (60, 51)), ("bottom", (60, 57))):
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        check(f"structure.acceptance.shared-band.{label}.reference-facing",
+              reference["facingCount"], 1)
+        _assert_facing_candidate_fields(f"structure.acceptance.shared-band.{label}.compare",
+                                        production, reference)
+
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    fx.place(60, 60, SHELL_LARGE)
+    fx.place(66, 60, SHELL_LARGE)
+    fx.place(60, 63, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 63))])
+    _assert_acceptance_snapshot("structure.acceptance.2x2-shell", state,
+                                ACCEPTANCE_BASELINE_STATES["shell_2x2"])
+    probe = structure_probe(fx, (60, 63))
+    check_true("structure.acceptance.2x2-shell.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.2x2-shell.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.2x2-shell.failure", probe["failureGeometryChecked"], 0)
+    check_true("structure.acceptance.2x2-shell.prefix-at-most",
+               probe["prefixCellsBuilt"] <= 2704)
+    _assert_ring_budget("structure.acceptance.2x2-shell", [probe], 1)
+    reference = fx.structure_reference(60, 63)
+    production = fx.structure_production(60, 63)
+    _assert_facing_candidate_fields("structure.acceptance.2x2-shell.compare",
+                                    production, reference)
+
+
+def test_structure_acceptance_two_managers_and_decisions(fx):
+    """Double ownership keeps MULTIPLE_CORES and the world-free interface keeps its results."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    fx.place(62, 60, CORE, rotation=NORTH)
+    fx.place(62, 66, CORE, rotation=SOUTH)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("lower", (62, 60)), ("upper", (62, 66))])
+    _assert_acceptance_snapshot("structure.acceptance.two-managers", state,
+                                ACCEPTANCE_BASELINE_STATES["two_managers"])
+    probes = [structure_probe(fx, (62, 60)), structure_probe(fx, (62, 66))]
+    check_true("structure.acceptance.two-managers.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 2 * 4851)
+    check("structure.acceptance.two-managers.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.two-managers.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    _assert_ring_budget("structure.acceptance.two-managers", probes, 2)
+    for label, anchor in (("lower", (62, 60)), ("upper", (62, 66))):
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        check(f"structure.acceptance.two-managers.{label}.reference-facing",
+              reference["facingCount"], 1)
+        _assert_facing_candidate_fields(f"structure.acceptance.two-managers.{label}.compare",
+                                        production, reference)
+
+    ring_a = [4, 4, 8, 8]
+    ring_b = [4, 4, 10, 10]
+    ambiguous = fx.decide_structure([{
+        "legalCount": 2, "preferredLegal": ring_a, "facing": [ring_a, ring_b],
+    }])[0]
+    check("structure.acceptance.decision.ambiguous", ambiguous, {
+        "decided": True, "formed": False, "failReason": AMBIGUOUS_SPACE,
+        "x": 4, "y": 4, "width": 8, "height": 8,
+    })
+    pair = fx.decide_structure([
+        {"legalCount": 2, "preferredLegal": ring_a, "facing": [ring_a, ring_b]},
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+    ])
+    check("structure.acceptance.decision.ambiguous-manager", pair, [
+        {"decided": True, "formed": False, "failReason": AMBIGUOUS_SPACE,
+         "x": 4, "y": 4, "width": 8, "height": 8},
+        {"decided": True, "formed": True, "failReason": NONE,
+         "x": 4, "y": 4, "width": 8, "height": 8},
+    ])
+    managers = fx.decide_structure([
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+        {"legalCount": 1, "preferredLegal": ring_a, "facing": [ring_a]},
+    ])
+    check("structure.acceptance.decision.two-managers", managers, [
+        {"decided": True, "formed": False, "failReason": MULTIPLE_CORES,
+         "x": 4, "y": 4, "width": 8, "height": 8},
+        {"decided": True, "formed": False, "failReason": MULTIPLE_CORES,
+         "x": 4, "y": 4, "width": 8, "height": 8},
+    ])
+    not_facing = fx.decide_structure([
+        {"legalCount": 2, "preferredLegal": ring_b, "facing": []},
+    ])[0]
+    check("structure.acceptance.decision.not-facing", not_facing, {
+        "decided": True, "formed": False, "failReason": NOT_FACING_INSIDE,
+        "x": 4, "y": 4, "width": 10, "height": 10,
+    })
+
+
+def test_structure_acceptance_in_place_rotation(fx):
+    """Rotating in place switches the tier while bounds and dependency stay fixed."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    fx.place(60, 63, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 63))])
+    _assert_acceptance_state("structure.acceptance.rotation.east",
+                             state["core"], ACCEPTANCE_BASELINE_STATES["rotation"]["east"]["core"])
+    probe = structure_probe(fx, (60, 63))
+    check_true("structure.acceptance.rotation.east.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.rotation.east.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.rotation.east.failure", probe["failureGeometryChecked"], 0)
+    _assert_ring_budget("structure.acceptance.rotation.east", [probe], 1)
+
+    for label, rotation in (("west", WEST),):
+        fx.rotate(60, 63, rotation)
+        fx.tick(1)
+        state = _acceptance_snapshot(fx, [("core", (60, 63))])
+        _assert_acceptance_state(f"structure.acceptance.rotation.{label}",
+                                 state["core"], ACCEPTANCE_BASELINE_STATES["rotation"][label]["core"])
+        probe = structure_probe(fx, (60, 63))
+        check_true(f"structure.acceptance.rotation.{label}.facing-at-most",
+                   probe["facingGeometryChecked"] <= 4851)
+        check_true(f"structure.acceptance.rotation.{label}.other-positive",
+                   probe["otherLegalGeometryChecked"] > 0)
+        check("structure.acceptance.rotation.west.failure", probe["failureGeometryChecked"], 0)
+        check_true("structure.acceptance.rotation.west.total-at-most-24696",
+                   probe["geometryCandidatesChecked"] <= 24696)
+        _assert_ring_budget(f"structure.acceptance.rotation.{label}", [probe], 1)
+
+    fx.rotate(60, 63, EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (60, 63))])
+    _assert_acceptance_state("structure.acceptance.rotation.restored",
+                             state["core"], ACCEPTANCE_BASELINE_STATES["rotation"]["restored"]["core"])
+    probe = structure_probe(fx, (60, 63))
+    check_true("structure.acceptance.rotation.restored.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.rotation.restored.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.rotation.restored.failure", probe["failureGeometryChecked"], 0)
+    _assert_ring_budget("structure.acceptance.rotation.restored", [probe], 1)
+
+
+def test_structure_acceptance_nesting_and_broken_middle(fx):
+    """Cross/same component, multilayer and broken-middle nesting match baseline fields."""
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx, 4, 4, 16, (4, 7))
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("inner", (8, 11)), ("outer", (4, 7))])
+    _assert_acceptance_snapshot("structure.acceptance.nested-cross", state,
+                                ACCEPTANCE_BASELINE_STATES["nested_cross"])
+    probes = [structure_probe(fx, (8, 11)), structure_probe(fx, (4, 7))]
+    check_true("structure.acceptance.nested-cross.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 2 * 4851)
+    check("structure.acceptance.nested-cross.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.nested-cross.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    _assert_ring_budget("structure.acceptance.nested-cross", probes, 2)
+    for label, anchor in (("inner", (8, 11)), ("outer", (4, 7))):
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        _assert_facing_candidate_fields(f"structure.acceptance.nested-cross.{label}.compare",
+                                        production, reference)
+
+    fx.reset(48, 48)
+    place_nested_outer(fx, 4, 4, 18, (20, 6), WEST)
+    place_port_factory(fx, 6, 8, 8, (6, 10))
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("inner", (6, 10)), ("outer", (20, 6))])
+    _assert_acceptance_snapshot("structure.acceptance.nested-same", state,
+                                ACCEPTANCE_BASELINE_STATES["nested_same_component"])
+    probes = [structure_probe(fx, (6, 10)), structure_probe(fx, (20, 6))]
+    check_true("structure.acceptance.nested-same.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 2 * 4851)
+    check("structure.acceptance.nested-same.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.nested-same.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    check_true("structure.acceptance.nested-same.prefix-at-most",
+               sum(p["prefixCellsBuilt"] for p in probes) <= 2 * 2704)
+    _assert_ring_budget("structure.acceptance.nested-same", probes, 2)
+
+    fx.reset(64, 64)
+    place_nested_outer(fx, 4, 4, 26, (4, 10))
+    place_port_factory(fx, 8, 8, 12, (8, 11))
+    place_port_factory(fx, 11, 11, 6, (11, 13))
+    fx.tick(1)
+    anchors = [("outer", (4, 10)), ("middle", (8, 11)), ("deepest", (11, 13))]
+    state = _acceptance_snapshot(fx, anchors)
+    _assert_acceptance_snapshot("structure.acceptance.multilayer", state,
+                                ACCEPTANCE_BASELINE_STATES["multilayer"])
+    probes = [structure_probe(fx, anchor) for _, anchor in anchors]
+    check_true("structure.acceptance.multilayer.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 3 * 4851)
+    check("structure.acceptance.multilayer.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.multilayer.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    _assert_ring_budget("structure.acceptance.multilayer", probes, 3)
+
+    fx.reset(64, 64)
+    place_nested_outer(fx, 4, 4, 26, (4, 10))
+    place_port_factory(fx, 8, 8, 12, (8, 11))
+    place_port_factory(fx, 11, 11, 6, (11, 13))
+    fx.remove(19, 19)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, anchors)
+    _assert_acceptance_snapshot("structure.acceptance.broken-middle", state,
+                                ACCEPTANCE_BASELINE_STATES["broken_middle"])
+    probes = [structure_probe(fx, anchor) for _, anchor in anchors]
+    outer_probe, middle_probe, deepest_probe = probes
+    check_true("structure.acceptance.broken-middle.middle-failure-positive",
+               middle_probe["failureGeometryChecked"] > 0)
+    check("structure.acceptance.broken-middle.outer-other",
+          outer_probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.broken-middle.outer-failure",
+          outer_probe["failureGeometryChecked"], 0)
+    check("structure.acceptance.broken-middle.deepest-other",
+          deepest_probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.broken-middle.deepest-failure",
+          deepest_probe["failureGeometryChecked"], 0)
+    _assert_ring_budget("structure.acceptance.broken-middle", probes, 3)
+    reference = fx.structure_reference(8, 11)
+    production = fx.structure_production(8, 11)
+    _assert_legal_candidate_fields("structure.acceptance.broken-middle.middle-legal",
+                                   production, reference)
+    _assert_failure_candidate_fields("structure.acceptance.broken-middle.middle-failure",
+                                     production, reference)
+
+
+def test_structure_acceptance_map_edge_and_scale(fx):
+    """Edge clipping and three map sizes keep baseline fields and tier-1 work."""
+    fx.reset(48, 48)
+    place_frame(fx, 0, 0, 8, 8)
+    fx.place(0, 3, CORE, rotation=EAST)
+    fx.tick(1)
+    state = _acceptance_snapshot(fx, [("core", (0, 3))])
+    _assert_acceptance_snapshot("structure.acceptance.map-edge", state,
+                                ACCEPTANCE_BASELINE_STATES["map_edge"])
+    probe = structure_probe(fx, (0, 3))
+    check_true("structure.acceptance.map-edge.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.map-edge.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.map-edge.failure", probe["failureGeometryChecked"], 0)
+    check_true("structure.acceptance.map-edge.prefix-at-most",
+               probe["prefixCellsBuilt"] <= 2704)
+    _assert_ring_budget("structure.acceptance.map-edge", [probe], 1)
+    reference = fx.structure_reference(0, 3)
+    production = fx.structure_production(0, 3)
+    _assert_facing_candidate_fields("structure.acceptance.map-edge.compare",
+                                    production, reference)
+
+    for label, width, height, x, y in (
+        ("48", 48, 48, 20, 20), ("128", 128, 128, 60, 60), ("256", 256, 256, 124, 124),
+    ):
+        fx.reset(width, height)
+        place_frame(fx, x, y, 8, 8)
+        fx.place(x, y + 3, CORE, rotation=EAST)
+        fx.tick(1)
+        state = _acceptance_snapshot(fx, [("core", (x, y + 3))])
+        _assert_acceptance_snapshot(f"structure.acceptance.map-scale.{label}", state,
+                                    ACCEPTANCE_BASELINE_STATES["map_scale"][label])
+        probe = structure_probe(fx, (x, y + 3))
+        check_true(f"structure.acceptance.map-scale.{label}.facing-at-most",
+                   probe["facingGeometryChecked"] <= 4851)
+        check(f"structure.acceptance.map-scale.{label}.other",
+              probe["otherLegalGeometryChecked"], 0)
+        check(f"structure.acceptance.map-scale.{label}.failure",
+              probe["failureGeometryChecked"], 0)
+        check_true(f"structure.acceptance.map-scale.{label}.prefix-at-most",
+                   probe["prefixCellsBuilt"] <= 2704)
+        _assert_ring_budget(f"structure.acceptance.map-scale.{label}", [probe], 1)
+
+
+def test_structure_acceptance_reload_fields(fx):
+    """Save/load keeps formed, bounds, dependency and ownership on both layouts."""
+    fx.reset(48, 48)
+    place_frame(fx, 4, 4, 8, 8, ports=(((2, 0), ITEM_INPUT), ((3, 0), LIQUID_INPUT)))
+    fx.place(4, 7, CORE, rotation=EAST)
+    fx.tick(2)
+    before = _acceptance_snapshot(fx, [("core", (4, 7))])
+    _assert_acceptance_snapshot("structure.acceptance.reload-formed.before", before,
+                                ACCEPTANCE_BASELINE_STATES["reload_formed"]["before"])
+    fx.save("task71-acceptance-formed")
+    fx.load("task71-acceptance-formed")
+    fx.tick(2)
+    after = _acceptance_snapshot(fx, [("core", (4, 7))])
+    _assert_acceptance_snapshot("structure.acceptance.reload-formed.after", after,
+                                ACCEPTANCE_BASELINE_STATES["reload_formed"]["after"])
+    probe = structure_probe(fx, (4, 7))
+    check_true("structure.acceptance.reload-formed.facing-at-most",
+               probe["facingGeometryChecked"] <= 4851)
+    check("structure.acceptance.reload-formed.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.acceptance.reload-formed.failure", probe["failureGeometryChecked"], 0)
+    _assert_ring_budget("structure.acceptance.reload-formed", [probe], 1)
+
+    fx.reset(48, 48)
+    place_port_factory(fx, 8, 8, 8, (8, 11))
+    place_nested_outer(fx, 4, 4, 16, (4, 7))
+    fx.tick(2)
+    anchors = [("inner", (8, 11)), ("outer", (4, 7))]
+    before = _acceptance_snapshot(fx, anchors)
+    _assert_acceptance_snapshot("structure.acceptance.reload-nested.before", before,
+                                ACCEPTANCE_BASELINE_STATES["reload_nested"]["before"])
+    fx.save("task71-acceptance-nested")
+    fx.load("task71-acceptance-nested")
+    fx.tick(2)
+    after = _acceptance_snapshot(fx, anchors)
+    _assert_acceptance_snapshot("structure.acceptance.reload-nested.after", after,
+                                ACCEPTANCE_BASELINE_STATES["reload_nested"]["after"])
+    probes = [structure_probe(fx, anchor) for _, anchor in anchors]
+    check_true("structure.acceptance.reload-nested.facing-at-most",
+               sum(p["facingGeometryChecked"] for p in probes) <= 2 * 4851)
+    check("structure.acceptance.reload-nested.other",
+          sum(p["otherLegalGeometryChecked"] for p in probes), 0)
+    check("structure.acceptance.reload-nested.failure",
+          sum(p["failureGeometryChecked"] for p in probes), 0)
+    _assert_ring_budget("structure.acceptance.reload-nested", probes, 2)
+
+
+def test_structure_acceptance_long_chain_prefix(fx):
+    """The eight-core long chain stays within eight local 52x52 prefix windows."""
+    anchors = place_long_chain(fx)
+    fx.tick(1)
+    probes = [structure_probe(fx, anchor) for anchor in anchors]
+    leaders = [probe for probe in probes if probe["geometryCandidatesChecked"] > 0]
+    check("structure.acceptance.long-chain.one-leader", len(leaders), 1)
+    leader = leaders[0]
+    check_true("structure.acceptance.long-chain.prefix-at-most-8x2704",
+               leader["prefixCellsBuilt"] <= 8 * 2704)
+    check_true("structure.acceptance.long-chain.prefix-below-old-42731",
+               leader["prefixCellsBuilt"] < 42731)
+    check_true("structure.acceptance.long-chain.prefix-capacity-at-most-2809",
+               max(probe["workspacePrefixCapacity"] for probe in probes) <= 2809)
+    check("structure.acceptance.long-chain.component-scans",
+          sum(probe["componentScans"] for probe in probes), 1)
+    check_true("structure.acceptance.long-chain.facing-at-most",
+               leader["facingGeometryChecked"] <= 8 * 4851)
+    check_true("structure.acceptance.long-chain.other-at-most",
+               leader["otherLegalGeometryChecked"] <= 8 * 19845)
+    check_true("structure.acceptance.long-chain.failure-at-most",
+               leader["failureGeometryChecked"] <= 8 * 99225)
+    _assert_ring_budget("structure.acceptance.long-chain", probes, 8)
+    for index, anchor in enumerate(anchors):
+        state = core_state(fx, anchor)
+        check(f"structure.acceptance.long-chain.{index}.formed", state["formed"], False)
+        check(f"structure.acceptance.long-chain.{index}.reason",
+              state["failReason"], SIZE_OUT_OF_RANGE)
+        check(f"structure.acceptance.long-chain.{index}.bounds",
+              bounds(state), (20, 59, 201, 122))
