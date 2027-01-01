@@ -2555,3 +2555,341 @@ def test_nested_multilayer_outer_contains_deepest(fx):
     check("structure.nested-broken-middle.middle-failed", middle["failReason"] != NONE, True)
     check("structure.nested-broken-middle.outer-formed", outer["formed"], False)
     check("structure.nested-broken-middle.outer-reason", outer["failReason"], NESTED_FACTORY)
+
+
+# ---------------------------------------------------------------------------
+# Structure scan performance baseline and runtime probe bridge (task #67)
+#
+# The five work counters are a snapshot of the latest component scan:
+# geometryCandidatesChecked counts complete containing candidates whose prefix
+# and legality checks ran, prefixCellsBuilt counts world tiles read to build the
+# union prefix window, ringObjectsCreated counts Ring objects made while
+# collecting candidates, nestingTilesRead counts interior tiles read by the
+# nesting check and crossComponentScans counts ordinary scans started on other
+# components by that nesting check. The core that led the shared component scan
+# carries the totals; the other members of that component carry zero. The
+# existing scanCount/componentScans/componentBfsVisits stay cumulative.
+#
+# Every scenario fixes the 128x128 map, placement, one warm-up scan and three
+# place/remove repetitions; an isolated shell inside the core's dependency box
+# triggers a scan without changing the structure being measured.
+# ---------------------------------------------------------------------------
+
+PROBE_BRIDGE_FIELDS = (
+    "scanCount", "componentScans", "componentBfsVisits",
+    "geometryCandidatesChecked", "prefixCellsBuilt",
+    "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
+)
+PROBE_WORK_FIELDS = (
+    "geometryCandidatesChecked", "prefixCellsBuilt",
+    "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
+)
+PROBE_MAP_SIZE = 128
+PROBE_REPEATS = 3
+
+
+def structure_probe(fx, anchor):
+    """Reads the five work counters and the three existing counters through the bridge."""
+    return fx.structure_probe(anchor[0], anchor[1])
+
+
+def _assert_fields(label, actual, expected):
+    for field, value in expected.items():
+        check(f"{label}.{field}", actual[field], value)
+
+
+def _assert_work(label, probe, expected_work):
+    _assert_fields(label, {field: probe[field] for field in PROBE_WORK_FIELDS}, expected_work)
+
+
+def _assert_split_leader(label, probes, totals):
+    """One component leader carries the totals; its shared component member carries zero."""
+    leaders = [index for index, probe in enumerate(probes)
+               if probe["geometryCandidatesChecked"] > 0]
+    check(f"{label}.one-leader", len(leaders), 1)
+    leader = probes[leaders[0]]
+    follower = probes[1 - leaders[0]]
+    _assert_fields(f"{label}.leader", leader, totals)
+    for field in PROBE_WORK_FIELDS:
+        check(f"{label}.follower.{field}", follower[field], 0)
+
+
+def _repeat_single(fx, label, anchor, expected_work, trigger, bfs_per_scan):
+    """Triggers place/remove scans and asserts the single core's snapshot stays fixed."""
+    before = structure_probe(fx, anchor)
+    for rep in range(PROBE_REPEATS):
+        for action in ("place", "remove"):
+            if action == "place":
+                fx.place(trigger[0], trigger[1], SHELL)
+            else:
+                fx.remove(trigger[0], trigger[1])
+            fx.tick(1)
+            after = structure_probe(fx, anchor)
+            _assert_work(f"{label}.{action}.rep{rep}", after, expected_work)
+            check(f"{label}.{action}.rep{rep}.scan-count",
+                  after["scanCount"] - before["scanCount"], 1)
+            check(f"{label}.{action}.rep{rep}.component-scans",
+                  after["componentScans"] - before["componentScans"], 1)
+            check(f"{label}.{action}.rep{rep}.bfs-visits",
+                  after["componentBfsVisits"] - before["componentBfsVisits"], bfs_per_scan)
+            before = after
+
+
+def _repeat_split_component(fx, label, anchors, trigger, totals, bfs_total):
+    """Repeats one shared-component scan where only the leader carries the work totals."""
+    before = [structure_probe(fx, anchor) for anchor in anchors]
+    for rep in range(PROBE_REPEATS):
+        for action in ("place", "remove"):
+            if action == "place":
+                fx.place(trigger[0], trigger[1], SHELL)
+            else:
+                fx.remove(trigger[0], trigger[1])
+            fx.tick(1)
+            after = [structure_probe(fx, anchor) for anchor in anchors]
+            for index in range(len(anchors)):
+                check(f"{label}.{action}.rep{rep}.{index}.scan-count",
+                      after[index]["scanCount"] - before[index]["scanCount"], 1)
+            check(f"{label}.{action}.rep{rep}.component-scans",
+                  sum(probe["componentScans"] for probe in after)
+                  - sum(probe["componentScans"] for probe in before), 1)
+            check(f"{label}.{action}.rep{rep}.bfs-visits",
+                  sum(probe["componentBfsVisits"] for probe in after)
+                  - sum(probe["componentBfsVisits"] for probe in before), bfs_total)
+            _assert_split_leader(f"{label}.{action}.rep{rep}", after, totals)
+            before = after
+
+
+def _repeat_components(fx, label, cores, trigger, component_scans_delta, bfs_delta):
+    """Repeats scans of separate components, checking each core's fixed work snapshot."""
+    anchors = [anchor for anchor, _ in cores]
+    before = [structure_probe(fx, anchor) for anchor in anchors]
+    for rep in range(PROBE_REPEATS):
+        for action in ("place", "remove"):
+            if action == "place":
+                fx.place(trigger[0], trigger[1], SHELL)
+            else:
+                fx.remove(trigger[0], trigger[1])
+            fx.tick(1)
+            after = [structure_probe(fx, anchor) for anchor in anchors]
+            for index, (_, expected_work) in enumerate(cores):
+                _assert_work(f"{label}.{action}.rep{rep}.{index}", after[index], expected_work)
+                check(f"{label}.{action}.rep{rep}.{index}.scan-count",
+                      after[index]["scanCount"] - before[index]["scanCount"], 1)
+            check(f"{label}.{action}.rep{rep}.component-scans",
+                  sum(probe["componentScans"] for probe in after)
+                  - sum(probe["componentScans"] for probe in before), component_scans_delta)
+            check(f"{label}.{action}.rep{rep}.bfs-visits",
+                  sum(probe["componentBfsVisits"] for probe in after)
+                  - sum(probe["componentBfsVisits"] for probe in before), bfs_delta)
+            before = after
+
+
+def test_structure_probe_single_core_baseline(fx):
+    """A far-from-edge 8x8 core checks exactly 99,225 candidates and 3,481 prefix cells."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.probe.single.formed", core_state(fx, anchor)["formed"], True)
+
+    expected_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 3481,
+        "ringObjectsCreated": 3,
+        "nestingTilesRead": 16,
+        "crossComponentScans": 0,
+    }
+    probe = structure_probe(fx, anchor)
+    _assert_fields("structure.probe.single.warmup", probe, {
+        "scanCount": 1,
+        "componentScans": 1,
+        "componentBfsVisits": 48,
+        **expected_work,
+    })
+    _repeat_single(fx, "structure.probe.single", anchor, expected_work, (75, 75), 48)
+
+
+def test_structure_probe_ignores_unrelated_change(fx):
+    """An unrelated copper wall adds no structure work and the bridge itself is read-only."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    before = structure_probe(fx, anchor)
+    check("structure.probe.unrelated.formed", core_state(fx, anchor)["formed"], True)
+    _assert_fields("structure.probe.unrelated.bridge-read", structure_probe(fx, anchor), before)
+
+    fx.place(75, 75, "copper-wall")
+    fx.tick(1)
+    _assert_fields("structure.probe.unrelated.place", structure_probe(fx, anchor), before)
+    fx.remove(75, 75)
+    fx.tick(1)
+    _assert_fields("structure.probe.unrelated.remove", structure_probe(fx, anchor), before)
+
+
+def test_structure_probe_shared_band_two_cores(fx):
+    """Two shared-band cores run one component scan and report its per-scan totals."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 48, 8, 8)
+    place_frame(fx, 60, 54, 8, 8)
+    top = (60, 51)
+    bottom = (60, 57)
+    fx.place(top[0], top[1], CORE, rotation=EAST)
+    fx.place(bottom[0], bottom[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.probe.shared-band.top-formed", core_state(fx, top)["formed"], True)
+    check("structure.probe.shared-band.bottom-formed", core_state(fx, bottom)["formed"], True)
+
+    totals = {
+        "geometryCandidatesChecked": 198450,
+        "prefixCellsBuilt": 3835,
+        "ringObjectsCreated": 6,
+        "nestingTilesRead": 32,
+        "crossComponentScans": 0,
+    }
+    probes = [structure_probe(fx, top), structure_probe(fx, bottom)]
+    for index, probe in enumerate(probes):
+        check(f"structure.probe.shared-band.{index}.scan-count", probe["scanCount"], 1)
+    check("structure.probe.shared-band.component-scans",
+          sum(probe["componentScans"] for probe in probes), 1)
+    check("structure.probe.shared-band.bfs-visits",
+          sum(probe["componentBfsVisits"] for probe in probes), 80)
+    _assert_split_leader("structure.probe.shared-band", probes, totals)
+    _repeat_split_component(fx, "structure.probe.shared-band", (top, bottom), (75, 54), totals, 80)
+
+
+def test_structure_probe_same_space_conflict(fx):
+    """Two cores facing one space still pay two candidate sets and report no nesting work."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    lower = (62, 60)
+    upper = (62, 66)
+    fx.place(lower[0], lower[1], CORE, rotation=NORTH)
+    fx.place(upper[0], upper[1], CORE, rotation=SOUTH)
+    fx.tick(1)
+    for label, anchor in (("lower", lower), ("upper", upper)):
+        state = core_state(fx, anchor)
+        check(f"structure.probe.conflict.{label}-formed", state["formed"], False)
+        check(f"structure.probe.conflict.{label}-reason", state["failReason"], MULTIPLE_CORES)
+
+    totals = {
+        "geometryCandidatesChecked": 198450,
+        "prefixCellsBuilt": 3481,
+        "ringObjectsCreated": 6,
+        "nestingTilesRead": 0,
+        "crossComponentScans": 0,
+    }
+    probes = [structure_probe(fx, lower), structure_probe(fx, upper)]
+    for index, probe in enumerate(probes):
+        check(f"structure.probe.conflict.{index}.scan-count", probe["scanCount"], 1)
+    check("structure.probe.conflict.component-scans",
+          sum(probe["componentScans"] for probe in probes), 1)
+    check("structure.probe.conflict.bfs-visits",
+          sum(probe["componentBfsVisits"] for probe in probes), 48)
+    _assert_split_leader("structure.probe.conflict", probes, totals)
+    _repeat_split_component(fx, "structure.probe.conflict", (lower, upper), (75, 63), totals, 48)
+
+
+def test_structure_probe_nested_factory(fx):
+    """The outer core reads its interior until the formed inner core and scans its component."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_nested_outer(fx, 52, 52, 16, (52, 55), EAST)
+    place_port_factory(fx, 56, 56, 8, (56, 59), EAST)
+    fx.tick(1)
+    outer_state = core_state(fx, (52, 55))
+    inner_state = core_state(fx, (56, 59))
+    check("structure.probe.nested.outer-formed", outer_state["formed"], False)
+    check("structure.probe.nested.outer-reason", outer_state["failReason"], NESTED_FACTORY)
+    check("structure.probe.nested.inner-formed", inner_state["formed"], True)
+
+    outer_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 4489,
+        "ringObjectsCreated": 3,
+        "nestingTilesRead": 63,
+        "crossComponentScans": 1,
+    }
+    inner_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 3481,
+        "ringObjectsCreated": 3,
+        "nestingTilesRead": 16,
+        "crossComponentScans": 0,
+    }
+    outer_probe = structure_probe(fx, (52, 55))
+    inner_probe = structure_probe(fx, (56, 59))
+    _assert_fields("structure.probe.nested.outer", outer_probe, {
+        "scanCount": 1, "componentScans": 1, "componentBfsVisits": 112, **outer_work,
+    })
+    _assert_fields("structure.probe.nested.inner", inner_probe, {
+        "scanCount": 1, "componentScans": 1, "componentBfsVisits": 48, **inner_work,
+    })
+    _repeat_components(fx, "structure.probe.nested",
+                       (((52, 55), outer_work), ((56, 59), inner_work)), (75, 70), 2, 160)
+
+
+def test_structure_probe_broken_inner_outer_forms(fx):
+    """A broken inner factory is scanned fully but does not nest; the outer stays formed."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_nested_outer(fx, 52, 52, 16, (52, 55), EAST)
+    place_port_factory(fx, 56, 56, 8, (56, 59), EAST)
+    fx.remove(63, 63)
+    fx.tick(1)
+    outer_state = core_state(fx, (52, 55))
+    inner_state = core_state(fx, (56, 59))
+    check("structure.probe.broken-inner.outer-formed", outer_state["formed"], True)
+    check("structure.probe.broken-inner.outer-reason", outer_state["failReason"], NONE)
+    check("structure.probe.broken-inner.inner-formed", inner_state["formed"], False)
+    check("structure.probe.broken-inner.inner-reason", inner_state["failReason"], CORE_OFF_FRAME)
+
+    outer_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 4489,
+        "ringObjectsCreated": 3,
+        "nestingTilesRead": 144,
+        "crossComponentScans": 1,
+    }
+    inner_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 3481,
+        "ringObjectsCreated": 0,
+        "nestingTilesRead": 0,
+        "crossComponentScans": 0,
+    }
+    outer_probe = structure_probe(fx, (52, 55))
+    inner_probe = structure_probe(fx, (56, 59))
+    _assert_fields("structure.probe.broken-inner.outer", outer_probe, {
+        "scanCount": 1, "componentScans": 1, "componentBfsVisits": 112, **outer_work,
+    })
+    _assert_fields("structure.probe.broken-inner.inner", inner_probe, {
+        "scanCount": 1, "componentScans": 1, "componentBfsVisits": 47, **inner_work,
+    })
+    _repeat_components(fx, "structure.probe.broken-inner",
+                       (((52, 55), outer_work), ((56, 59), inner_work)), (75, 70), 2, 159)
+
+
+def test_structure_probe_no_legal_ring_component(fx):
+    """A bare core still checks every candidate but builds no Ring and reads no nesting tiles."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    anchor = (60, 60)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.probe.no-ring.formed", core_state(fx, anchor)["formed"], False)
+
+    expected_work = {
+        "geometryCandidatesChecked": 99225,
+        "prefixCellsBuilt": 2809,
+        "ringObjectsCreated": 0,
+        "nestingTilesRead": 0,
+        "crossComponentScans": 0,
+    }
+    probe = structure_probe(fx, anchor)
+    _assert_fields("structure.probe.no-ring.warmup", probe, {
+        "scanCount": 1,
+        "componentScans": 1,
+        "componentBfsVisits": 4,
+        **expected_work,
+    })
+    _repeat_single(fx, "structure.probe.no-ring", anchor, expected_work, (75, 75), 4)

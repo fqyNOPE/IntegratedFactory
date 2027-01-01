@@ -36,6 +36,7 @@ import java.nio.charset.StandardCharsets;
  * <p>Commands: {@code blocks}, {@code content}, {@code reset}, {@code place},
  * {@code canPlace}, {@code beginPlace}, {@code finishPlace}, {@code remove},
  * {@code tick}, {@code read}, {@code set}, {@code config}, {@code boost},
+ * {@code rotate}, {@code decideStructure}, {@code structureProbe},
  * {@code save}, {@code load}, {@code quit}.
  * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
  * is prefixed with {@code @@READY@@ }.
@@ -220,6 +221,9 @@ public class HeadlessServer implements ApplicationListener{
             }
             case "decideStructure" -> {
                 return decideStructure(request);
+            }
+            case "structureProbe" -> {
+                return structureProbe(request);
             }
             case "save" -> {
                 return save(request);
@@ -557,6 +561,45 @@ public class HeadlessServer implements ApplicationListener{
             return response;
         }catch(ReflectiveOperationException error){
             throw new IllegalStateException("cannot run FactoryStructure decision", error);
+        }
+    }
+
+    /**
+     * Reads the runtime-only structure counters of one core through the mod's
+     * read-only test bridge. This command changes no game state.
+     */
+    static Jval structureProbe(JsonValue request){
+        Tile tile = tile(request.getInt("x", -1), request.getInt("y", -1));
+        Building build = tile.build;
+        if(build == null){
+            throw new IllegalArgumentException("no building at (" + tile.x + "," + tile.y + ")");
+        }
+        try{
+            //The mod JAR is loaded by the mod class loader, not the harness class
+            //path; resolve the production bridge through a real loaded mod block.
+            ClassLoader loader = Vars.content.block("integrated-factory-factory-core")
+                .getClass().getClassLoader();
+            Class<?> bridgeClass = loader.loadClass(
+                "integratedfactory.world.blocks.integrated.StructureProbeBridge");
+            Method countersMethod = bridgeClass.getMethod("counters", Building.class);
+            int[] values = (int[])countersMethod.invoke(null, build);
+            String[] names = {
+                "scanCount", "componentScans", "componentBfsVisits",
+                "geometryCandidatesChecked", "prefixCellsBuilt",
+                "ringObjectsCreated", "nestingTilesRead", "crossComponentScans"
+            };
+            if(values == null || values.length != names.length){
+                throw new IllegalStateException("structure probe bridge returned an unexpected shape");
+            }
+            Jval counters = Jval.newObject();
+            for(int i = 0; i < names.length; i++){
+                counters.put(names[i], values[i]);
+            }
+            Jval response = Jval.newObject();
+            response.put("counters", counters);
+            return response;
+        }catch(ReflectiveOperationException error){
+            throw new IllegalStateException("cannot read structure probe bridge", error);
         }
     }
 

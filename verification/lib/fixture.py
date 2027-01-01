@@ -57,6 +57,9 @@ Case-facing API (all coordinates are tile coordinates):
     Run the production candidate-ownership decision on synthetic candidate
     inputs (no world construction); each candidate has ``legalCount``,
     ``preferredLegal`` and a list of facing rings ``[x, y, width, height]``.
+``structure_probe(x, y)``
+    Read the runtime-only structure counters of the core at ``(x, y)`` through
+    the mod's read-only probe bridge; changes no game state.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``save(name="verification")`` / ``load(name="verification")``
@@ -462,6 +465,10 @@ class Fixture:
     def decide_structure(self, candidates):
         """Runs the production ownership decision on synthetic candidates."""
         return self.request("decideStructure", candidates=candidates)["results"]
+
+    def structure_probe(self, x, y):
+        """Reads the runtime-only structure counters through the read-only bridge."""
+        return self.request("structureProbe", x=x, y=y)["counters"]
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""

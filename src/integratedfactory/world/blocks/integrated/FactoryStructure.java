@@ -111,6 +111,8 @@ public class FactoryStructure{
         public Ring preferredLegal;
         public Ring preferredFacing;
         public Ring firstFacing, secondFacing;
+        /** Ring objects created by {@link #addLegal} for this per-scan candidate outcome. */
+        int ringsCreated;
 
         boolean hasFailure;
         FailReason failureReason = FailReason.NONE;
@@ -122,17 +124,21 @@ public class FactoryStructure{
             if(preferredLegal == null || preferred(x, y, width, height,
                 preferredLegal.x, preferredLegal.y, preferredLegal.width, preferredLegal.height)){
                 preferredLegal = new Ring(x, y, width, height);
+                ringsCreated++;
             }
             if(!facing) return;
             facingCount++;
             if(firstFacing == null){
                 firstFacing = new Ring(x, y, width, height);
+                ringsCreated++;
             }else if(secondFacing == null){
                 secondFacing = new Ring(x, y, width, height);
+                ringsCreated++;
             }
             if(preferredFacing == null || preferred(x, y, width, height,
                 preferredFacing.x, preferredFacing.y, preferredFacing.width, preferredFacing.height)){
                 preferredFacing = new Ring(x, y, width, height);
+                ringsCreated++;
             }
         }
     }
@@ -253,6 +259,15 @@ public class FactoryStructure{
         int[] visited;
         int visitMark;
         IntSeq queue;
+    }
+
+    /** Per-scan work counters accumulated locally and published once when the scan finishes. */
+    private static final class ScanCounts{
+        int geometryCandidatesChecked;
+        int prefixCellsBuilt;
+        int ringObjectsCreated;
+        int nestingTilesRead;
+        int crossComponentScans;
     }
 
     private FactoryStructure(){
@@ -420,21 +435,24 @@ public class FactoryStructure{
 
         //All member candidate windows lie in this one expanded component box:
         //anchors are component tiles and a candidate reads at most maxSize away.
+        ScanCounts counts = new ScanCounts();
         int unionMinX = Math.max(0, minX - maxSize + 1);
         int unionMinY = Math.max(0, minY - maxSize + 1);
         int unionMaxX = Math.min(mapWidth - 1, maxX + maxSize);
         int unionMaxY = Math.min(mapHeight - 1, maxY + maxSize);
-        int stride = buildPrefix(workspace, unionMinX, unionMinY, unionMaxX, unionMaxY);
+        int stride = buildPrefix(workspace, unionMinX, unionMinY, unionMaxX, unionMaxY, counts);
 
         CandidateInfo[] infos = new CandidateInfo[members.size];
         for(int i = 0; i < members.size; i++){
             CandidateInfo info = new CandidateInfo();
             evaluateCandidates(members.get(i), workspace, info, unionMinX, unionMinY, stride,
-                mapWidth, mapHeight);
+                mapWidth, mapHeight, counts);
+            counts.ringObjectsCreated += info.ringsCreated;
             infos[i] = info;
         }
         Result[] results = decideAll(infos);
-        applyNesting(results, members, mapWidth, mapHeight);
+        applyNesting(results, members, mapWidth, mapHeight, counts);
+        publishCounts(core, members, counts);
 
         Result leaderResult = null;
         for(int i = 0; i < members.size; i++){
@@ -469,13 +487,32 @@ public class FactoryStructure{
     }
 
     /**
+     * Publishes one component scan's work snapshot once. The initiating core
+     * (the one that also reports {@code componentScans}) carries the totals;
+     * other members of that component carry zero, so summing the counters never
+     * double-counts one shared scan.
+     */
+    private static void publishCounts(Building leader, Seq<Building> members, ScanCounts counts){
+        for(int i = 0; i < members.size; i++){
+            Building member = members.get(i);
+            if(!(member instanceof FactoryCore.FactoryCoreBuild build)) continue;
+            boolean isLeader = member == leader;
+            build.geometryCandidatesChecked = isLeader ? counts.geometryCandidatesChecked : 0;
+            build.prefixCellsBuilt = isLeader ? counts.prefixCellsBuilt : 0;
+            build.ringObjectsCreated = isLeader ? counts.ringObjectsCreated : 0;
+            build.nestingTilesRead = isLeader ? counts.nestingTilesRead : 0;
+            build.crossComponentScans = isLeader ? counts.crossComponentScans : 0;
+        }
+    }
+
+    /**
      * Rejects only the containing members of a component and leaves the
      * contained ones untouched. Candidate rings are resolved from smallest to
      * largest because containment always gives the inner factory a smaller
      * area, so an inner result is final before an outer ring reads it.
      */
     private static void applyNesting(Result[] results, Seq<Building> members,
-                                     int mapWidth, int mapHeight){
+                                     int mapWidth, int mapHeight, ScanCounts counts){
         java.util.IdentityHashMap<Building, Result> componentResults =
             new java.util.IdentityHashMap<>();
         java.util.ArrayList<Integer> order = new java.util.ArrayList<>();
@@ -493,7 +530,7 @@ public class FactoryStructure{
         });
         for(int index : order){
             Result ring = results[index];
-            if(!containsFormedFactory(ring, componentResults, mapWidth, mapHeight)) continue;
+            if(!containsFormedFactory(ring, componentResults, mapWidth, mapHeight, counts)) continue;
             results[index] = new Result(false, FailReason.NESTED_FACTORY,
                 ring.x, ring.y, ring.width, ring.height);
             componentResults.put(members.get(index), results[index]);
@@ -509,7 +546,7 @@ public class FactoryStructure{
      */
     private static boolean containsFormedFactory(Result ring,
                                                  java.util.IdentityHashMap<Building, Result> componentResults,
-                                                 int mapWidth, int mapHeight){
+                                                 int mapWidth, int mapHeight, ScanCounts counts){
         int innerLeft = ring.x + thickness, innerBottom = ring.y + thickness;
         int innerRight = ring.x + ring.width - thickness - 1;
         int innerTop = ring.y + ring.height - thickness - 1;
@@ -519,6 +556,7 @@ public class FactoryStructure{
         for(int y = Math.max(0, innerBottom); y <= Math.min(mapHeight - 1, innerTop); y++){
             for(int x = Math.max(0, innerLeft); x <= Math.min(mapWidth - 1, innerRight); x++){
                 Tile tile = world.tile(x, y);
+                counts.nestingTilesRead++;
                 if(tile == null) continue;
                 Building candidate = tile.build;
                 if(candidate == null || candidate.tile != tile
@@ -529,9 +567,13 @@ public class FactoryStructure{
                     || candidate.tile.x + size - 1 > innerRight
                     || candidate.tile.y + size - 1 > innerTop) continue;
 
-                Result inner = componentResults.containsKey(candidate)
-                    ? componentResults.get(candidate)
-                    : scan(candidate);
+                Result inner;
+                if(componentResults.containsKey(candidate)){
+                    inner = componentResults.get(candidate);
+                }else{
+                    counts.crossComponentScans++;
+                    inner = scan(candidate);
+                }
                 if(inner == null || !inner.formed) continue;
                 if(inner.x >= innerLeft && inner.y >= innerBottom
                     && inner.x + inner.width - 1 <= innerRight
@@ -551,7 +593,8 @@ public class FactoryStructure{
     }
 
     /** Fills the two prefix tables for the inclusive rectangle and returns its stride. */
-    private static int buildPrefix(Workspace workspace, int minX, int minY, int maxX, int maxY){
+    private static int buildPrefix(Workspace workspace, int minX, int minY, int maxX, int maxY,
+                                   ScanCounts counts){
         int stride = maxX - minX + 2;
         int rows = maxY - minY + 2;
         int tableSize = stride * rows;
@@ -578,13 +621,15 @@ public class FactoryStructure{
                     - shells[index - stride - 1] + shellValue;
             }
         }
+        //The loops above call world.tile once for every cell of this inclusive window.
+        counts.prefixCellsBuilt += (maxX - minX + 1) * (maxY - minY + 1);
         return stride;
     }
 
     /** Evaluates every 6..26 rectangle that fully contains {@code core} against the prefix tables. */
     private static void evaluateCandidates(Building core, Workspace workspace, CandidateInfo out,
                                            int originX, int originY, int stride,
-                                           int mapWidth, int mapHeight){
+                                           int mapWidth, int mapHeight, ScanCounts counts){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
         Tile start = core.tile;
         int coreSize = core.block.size;
@@ -605,6 +650,7 @@ public class FactoryStructure{
                         if(bottom < 0 || top >= mapHeight) continue;
                         if(bottom > start.y || top < start.y + coreSize - 1) continue;
 
+                        counts.geometryCandidatesChecked++;
                         int innerLeft = left + thickness, innerBottom = bottom + thickness;
                         int innerRight = right - thickness, innerTop = top - thickness;
 
