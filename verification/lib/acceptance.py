@@ -79,6 +79,8 @@ def criteria():
                 "power.test_power_leave",
                 "power.test_power_laser_insulated",
                 "power.test_power_shared_boundary_isolation",
+                "power.test_power_gates_item_supply_and_collection",
+                "power.test_power_gates_liquid_supply_and_collection",
                 "visual.test_visual_dual_core",
             ),
             screenshots=(DUAL_FAILED, DUAL_RECOVERED),

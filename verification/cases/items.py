@@ -284,6 +284,7 @@ def test_item_core_storage(fx):
     fx.place(STORAGE_CORE_ANCHOR[0], STORAGE_CORE_ANCHOR[1], CORE)
     fx.place(STORAGE_SMELTER_ANCHOR[0], STORAGE_SMELTER_ANCHOR[1], SURGE_SMELTER)
     fx.place(STORAGE_PRESS_ANCHOR[0], STORAGE_PRESS_ANCHOR[1], GRAPHITE_PRESS)
+    fx.place(3, 7, POWER_SOURCE)
     fx.tick(1)
     check("item_core_storage.formed", core_state(fx)["formed"], True)
 
@@ -318,7 +319,7 @@ SUPPLY_TICKS = 180
 COAL = "coal"
 
 def place_item_supply_structure(fx, factories=(SUPPLY_PRESS_A, SUPPLY_PRESS_B)):
-    """Builds the 12x12 structure with one item input port and the presses."""
+    """Builds the 12x12 structure with one item input port, the presses and power."""
     for dx in range(SUPPLY_SIZE):
         for dy in range(SUPPLY_SIZE):
             if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
@@ -328,6 +329,7 @@ def place_item_supply_structure(fx, factories=(SUPPLY_PRESS_A, SUPPLY_PRESS_B)):
     fx.place(SUPPLY_INPUT[0], SUPPLY_INPUT[1], ITEM_INPUT)
     for anchor in factories:
         fx.place(anchor[0], anchor[1], GRAPHITE_PRESS)
+    fx.place(3, 7, POWER_SOURCE)
     fx.tick(1)
 
 def held(fx, anchor, item):
@@ -680,6 +682,7 @@ def place_two_smelter_structure(fx):
     fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
     fx.place(SUPPLY_PRESS_A[0], SUPPLY_PRESS_A[1], SURGE_SMELTER)
     fx.place(SUPPLY_PRESS_B[0], SUPPLY_PRESS_B[1], SURGE_SMELTER)
+    fx.place(3, 7, POWER_SOURCE)
     fx.tick(1)
 
 def test_item_feed_fair_batch(fx):

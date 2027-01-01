@@ -191,3 +191,66 @@ def test_power_shared_boundary_isolation(fx):
           power(fx, bottom_press)["graph"] != power(fx, top)["graph"], True)
     check("power_shared_boundary.top-powered", power(fx, top_press)["status"] > 0, True)
     check("power_shared_boundary.bottom-powered", power(fx, bottom_press)["status"] > 0, True)
+
+
+def test_power_gates_item_supply_and_collection(fx):
+    """No power: input ports still fill the core, but the core neither feeds nor collects."""
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(8, 8, "surge-smelter")
+    fx.place(6, 4, PREFIX + "item-input-port")
+    fx.place(7, 4, PREFIX + "item-input-port")
+    check("power_items.formed", core_state(fx)["formed"], True)
+
+    fx.set(6, 4, items={"copper": 3, "lead": 4})
+    fx.set(7, 4, items={"titanium": 2, "silicon": 3})
+    fx.set(8, 8, items={"surge-alloy": 5})
+    fx.tick(2)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    smelter = fx.building(8, 8)
+    for item, amount in (("copper", 3), ("lead", 4), ("titanium", 2), ("silicon", 3)):
+        check(f"power_items.unpowered-core-{item}", core["items"].get(item, 0), amount)
+        check(f"power_items.unpowered-factory-{item}", smelter["items"].get(item, 0), 0)
+    check("power_items.unpowered-factory-keeps-product", smelter["items"].get("surge-alloy", 0), 5)
+    check("power_items.unpowered-core-no-product", core["items"].get("surge-alloy", 0), 0)
+
+    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], POWER_SOURCE)
+    fx.tick(2)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    smelter = fx.building(8, 8)
+    for item, amount in (("copper", 3), ("lead", 4), ("titanium", 2), ("silicon", 3)):
+        check(f"power_items.powered-factory-{item}", smelter["items"].get(item, 0), amount)
+        check(f"power_items.powered-core-{item}", core["items"].get(item, 0), 0)
+    check("power_items.powered-core-collected", core["items"].get("surge-alloy", 0), 5)
+
+
+def test_power_gates_liquid_supply_and_collection(fx):
+    """No power: liquid stays in its side of the cache; power resumes feeding and collection."""
+    fx.reset(48, 48)
+    place_frame(fx)
+    fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
+    fx.place(8, 7, "electrolyzer")
+    check("power_liquids.formed", core_state(fx)["formed"], True)
+
+    fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={"water": 10})
+    fx.set(8, 7, liquids={"ozone": 5})
+    fx.tick(2)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    factory = fx.building(8, 7)
+    check_close("power_liquids.unpowered-core-water", core["liquids"].get("water", 0), 10.0, tolerance=0.05)
+    check_close("power_liquids.unpowered-factory-water", factory["liquids"].get("water", 0), 0.0, tolerance=0.05)
+    check_close("power_liquids.unpowered-core-ozone", core["liquids"].get("ozone", 0), 0.0, tolerance=0.05)
+    check_close("power_liquids.unpowered-factory-ozone", factory["liquids"].get("ozone", 0), 5.0, tolerance=0.05)
+
+    fx.place(GENERATOR_ANCHOR[0], GENERATOR_ANCHOR[1], POWER_SOURCE)
+    fx.tick(2)
+
+    core = fx.building(CORE_ANCHOR[0], CORE_ANCHOR[1])
+    factory = fx.building(8, 7)
+    check("power_liquids.powered-core-fed", core["liquids"].get("water", 0) < 10, True)
+    check("power_liquids.powered-factory-received", factory["liquids"].get("water", 0) > 0, True)
+    check("power_liquids.powered-core-collected", core["liquids"].get("ozone", 0) >= 5, True)

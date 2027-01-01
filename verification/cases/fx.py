@@ -148,12 +148,13 @@ def test_fx_item_feed(fx):
 
     The four ingredients rotate through the core once per tick, so every tick
     the smelter really takes an item and after 80 ticks it holds 20 of each,
-    never filling up early enough to hide a throttled emission. Without the
-    power source the smelter never crafts, so the copper it takes is not
-    consumed and the counts only come from the throttled emissions.
+    never filling up early enough to hide a throttled emission. The core is
+    powered, while the smelter is disabled so it never crafts: the ingredients
+    it takes are not consumed and the counts only come from the throttled emissions.
     """
     fx.reset(48, 48)
-    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR)
+    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR, power=True)
+    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], fields={"enabled": False})
     state = core_fields(fx)
     check("fx_item_feed.formed", state["formed"], True)
 
@@ -186,7 +187,8 @@ def test_fx_item_collect(fx):
     throttle, not a routing limit, decides how many emissions are counted.
     """
     fx.reset(48, 48)
-    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR)
+    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR, power=True)
+    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], fields={"enabled": False})
     check("fx_item_collect.formed", core_fields(fx)["formed"], True)
 
     reset_counters(fx)
@@ -213,7 +215,8 @@ def test_fx_item_window(fx):
     two directions keep separate logs and do not consume each other's window.
     """
     fx.reset(48, 48)
-    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR)
+    place_single_factory(fx, SURGE_SMELTER, SMELTER_ANCHOR, power=True)
+    fx.set(SMELTER_ANCHOR[0], SMELTER_ANCHOR[1], fields={"enabled": False})
     reset_counters(fx)
 
     # feed: the first move is shown at once, then ticks 1..7 are silent and tick 8 shows

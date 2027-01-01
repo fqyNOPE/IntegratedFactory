@@ -241,11 +241,16 @@ public class FactoryCore extends Block{
                 FactoryItemRouter.depositInputs(this);
                 FactoryLiquidRouter.depositInputs(this);
 
-                FactoryItemRouter.feedFactories(this);
-                FactoryLiquidRouter.feedFactories(this);
+                //An unpowered core cannot move stock to or from its factories.
+                //Ports may still fill or drain the cache, but the factories stay
+                //isolated until the graph carries power again.
+                if(powered()){
+                    FactoryItemRouter.feedFactories(this);
+                    FactoryLiquidRouter.feedFactories(this);
 
-                FactoryLiquidRouter.collectOutputs(this);
-                FactoryItemRouter.collectOutputs(this);
+                    FactoryLiquidRouter.collectOutputs(this);
+                    FactoryItemRouter.collectOutputs(this);
+                }
 
                 FactoryItemRouter.routeOutputs(this);
                 FactoryLiquidRouter.routeOutputs(this);
@@ -450,7 +455,8 @@ public class FactoryCore extends Block{
          * Whether this core's power graph currently carries power: a producer
          * is feeding it, or a battery holds a charge. The core itself neither
          * produces nor consumes power, so its own {@code power.status} says
-         * nothing; the graph's last produced amount does.
+         * nothing; the graph's last produced amount does. This also gates
+         * item and liquid feeding and collection for the interior factories.
          */
         public boolean powered(){
             return power != null && (power.graph.getLastScaledPowerIn() > 0.001f || power.graph.getLastPowerStored() > 0.001f);

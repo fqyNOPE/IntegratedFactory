@@ -247,6 +247,7 @@ def test_liquid_core_storage(fx):
 
     fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
     fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.place(3, 7, POWER_SOURCE)
     fx.tick(1)
     check("liquid_core_storage.formed", core_state(fx)["formed"], True)
 
@@ -267,7 +268,7 @@ def test_liquid_feed_redistribution(fx):
     with eight and the core with zero; the first reaches its 50-unit capacity.
     """
     fx.reset(48, 48)
-    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B), water=False, power=False)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B), water=False, enabled=False)
     check("liquid_feed_rate.formed", core_state(fx)["formed"], True)
 
     fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], liquids={WATER: 10})
@@ -307,7 +308,7 @@ def place_supply_frame(fx):
             if dx < BAND or dy < BAND or dx >= SUPPLY_SIZE - BAND or dy >= SUPPLY_SIZE - BAND:
                 fx.place(SUPPLY_ORIGIN[0] + dx, SUPPLY_ORIGIN[1] + dy, SHELL)
 
-def place_supply_structure(fx, factories, water=True, power=True):
+def place_supply_structure(fx, factories, water=True, power=True, enabled=True):
     """Builds the 12x12 structure with one liquid input port and the factories."""
     place_supply_frame(fx)
     fx.place(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], CORE)
@@ -319,6 +320,8 @@ def place_supply_structure(fx, factories, water=True, power=True):
         fx.place(SUPPLY_GENERATOR[0], SUPPLY_GENERATOR[1], POWER_SOURCE)
     for anchor in factories:
         fx.place(anchor[0], anchor[1], ELECTROLYZER)
+        if not enabled:
+            fx.set(anchor[0], anchor[1], fields={"enabled": False})
     fx.tick(1)
 
 def supply_water(fx, anchor):
@@ -459,6 +462,8 @@ def test_liquid_batch_each_path(fx):
     place_frame(fx)
     fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
     fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.place(3, 7, POWER_SOURCE)
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], fields={"enabled": False})
     fx.tick(1)
     fx.set(CORE_ANCHOR[0], CORE_ANCHOR[1], liquids={WATER: 200})
     fx.tick(1)
@@ -470,6 +475,8 @@ def test_liquid_batch_each_path(fx):
     place_frame(fx)
     fx.place(CORE_ANCHOR[0], CORE_ANCHOR[1], CORE)
     fx.place(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], ELECTROLYZER)
+    fx.place(3, 7, POWER_SOURCE)
+    fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], fields={"enabled": False})
     fx.tick(1)
     fx.set(ELECTROLYZER_ANCHOR[0], ELECTROLYZER_ANCHOR[1], liquids={OZONE: 100})
     fx.tick(1)
@@ -498,7 +505,7 @@ def test_liquid_batch_each_path(fx):
 def test_liquid_feed_fair_batch(fx):
     """#48: liquid feeding shares a short stock evenly, fills all rooms when it is enough, and redistributes."""
     fx.reset(48, 48)
-    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, power=False)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, enabled=False)
     check("liquid_fair.formed", core_state(fx)["formed"], True)
 
     # 100 across three factories: 33.333 each, no first-factory monopoly
@@ -515,7 +522,7 @@ def test_liquid_feed_fair_batch(fx):
 
     # 200 fills all three 50-unit rooms in the same tick and keeps the remaining 50 in the core
     fx.reset(48, 48)
-    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, power=False)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, enabled=False)
     fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], liquids={WATER: 200})
     fx.tick(1)
     a, b, c = supply_water(fx, SUPPLY_A), supply_water(fx, SUPPLY_B), supply_water(fx, SUPPLY_C)
@@ -527,7 +534,7 @@ def test_liquid_feed_fair_batch(fx):
 
     # first factory has only 2 room and the third is full: 10 units split as 2 / 8 / 0
     fx.reset(48, 48)
-    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, power=False)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, enabled=False)
     fx.set(SUPPLY_A[0], SUPPLY_A[1], liquids={WATER: 48})
     fx.set(SUPPLY_C[0], SUPPLY_C[1], liquids={WATER: 50})
     fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], liquids={WATER: 10})
@@ -541,7 +548,7 @@ def test_liquid_feed_fair_batch(fx):
 
     # an enemy factory is not a target; its would-be share goes to the same-team one
     fx.reset(48, 48)
-    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, power=False)
+    place_supply_structure(fx, (SUPPLY_A, SUPPLY_B, SUPPLY_C), water=False, enabled=False)
     fx.set(SUPPLY_B[0], SUPPLY_B[1], fields={"team": "crux"})
     fx.set(SUPPLY_C[0], SUPPLY_C[1], liquids={WATER: 50})
     fx.set(SUPPLY_CORE_ANCHOR[0], SUPPLY_CORE_ANCHOR[1], liquids={WATER: 10})
