@@ -5,6 +5,10 @@ import arc.struct.*;
 import mindustry.gen.Building;
 import mindustry.world.*;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
+
 import static mindustry.Vars.*;
 
 /**
@@ -120,23 +124,28 @@ public class FactoryStructure{
         int failureScore = Integer.MAX_VALUE;
     }
 
+    /** Mutable bounds reused while scanning; only {@link #toCandidateInfo} creates Rings. */
+    private static final class Bounds{
+        int x, y, width, height;
+
+        Bounds(int x, int y, int width, int height){
+            this.x = x;
+            this.y = y;
+            this.width = width;
+            this.height = height;
+        }
+    }
+
     /**
-     * Per-core facts collected during a scan. Bounds stay in plain int fields
-     * so a better legal or facing candidate updates them without allocating a
-     * Ring; {@link #toCandidateInfo} materializes Rings only when the facts
+     * Per-core facts collected during a scan. Each slot is allocated at most
+     * once per member and updated in place, so collecting candidates creates
+     * no Ring; {@link #toCandidateInfo} materializes Rings only when the facts
      * enter the public decision adapter or a test snapshot.
      */
     private static final class CandidateFacts{
         int legalCount;
         int facingCount;
-        boolean hasPreferredLegal;
-        int preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight;
-        boolean hasPreferredFacing;
-        int preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight;
-        boolean hasFirstFacing;
-        int firstFacingX, firstFacingY, firstFacingWidth, firstFacingHeight;
-        boolean hasSecondFacing;
-        int secondFacingX, secondFacingY, secondFacingWidth, secondFacingHeight;
+        Bounds preferredLegal, preferredFacing, firstFacing, secondFacing;
 
         boolean hasFailure;
         FailReason failureReason = FailReason.NONE;
@@ -145,37 +154,8 @@ public class FactoryStructure{
 
         void addLegal(int x, int y, int width, int height, boolean facing){
             legalCount++;
-            if(!hasPreferredLegal || preferred(x, y, width, height,
-                preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight)){
-                hasPreferredLegal = true;
-                preferredLegalX = x;
-                preferredLegalY = y;
-                preferredLegalWidth = width;
-                preferredLegalHeight = height;
-            }
-            if(!facing) return;
-            facingCount++;
-            if(!hasFirstFacing){
-                hasFirstFacing = true;
-                firstFacingX = x;
-                firstFacingY = y;
-                firstFacingWidth = width;
-                firstFacingHeight = height;
-            }else if(!hasSecondFacing){
-                hasSecondFacing = true;
-                secondFacingX = x;
-                secondFacingY = y;
-                secondFacingWidth = width;
-                secondFacingHeight = height;
-            }
-            if(!hasPreferredFacing || preferred(x, y, width, height,
-                preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight)){
-                hasPreferredFacing = true;
-                preferredFacingX = x;
-                preferredFacingY = y;
-                preferredFacingWidth = width;
-                preferredFacingHeight = height;
-            }
+            preferredLegal = prefer(preferredLegal, x, y, width, height);
+            if(facing) recordFacing(x, y, width, height);
         }
 
         /**
@@ -186,46 +166,33 @@ public class FactoryStructure{
          */
         void addFacing(int x, int y, int width, int height){
             legalCount++;
-            facingCount++;
-            if(!hasFirstFacing){
-                hasFirstFacing = true;
-                firstFacingX = x;
-                firstFacingY = y;
-                firstFacingWidth = width;
-                firstFacingHeight = height;
-            }else if(!hasSecondFacing){
-                hasSecondFacing = true;
-                secondFacingX = x;
-                secondFacingY = y;
-                secondFacingWidth = width;
-                secondFacingHeight = height;
-            }
-            if(!hasPreferredFacing || preferred(x, y, width, height,
-                preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight)){
-                hasPreferredFacing = true;
-                preferredFacingX = x;
-                preferredFacingY = y;
-                preferredFacingWidth = width;
-                preferredFacingHeight = height;
-            }
+            recordFacing(x, y, width, height);
         }
 
-        /** Accumulates one legal ring outside the current facing domain. */
-        void addOtherLegal(int x, int y, int width, int height){
-            legalCount++;
-            if(!hasPreferredLegal || preferred(x, y, width, height,
-                preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight)){
-                hasPreferredLegal = true;
-                preferredLegalX = x;
-                preferredLegalY = y;
-                preferredLegalWidth = width;
-                preferredLegalHeight = height;
+        /** Records one facing ring; the first two are kept for ambiguity decisions. */
+        private void recordFacing(int x, int y, int width, int height){
+            facingCount++;
+            if(firstFacing == null) firstFacing = new Bounds(x, y, width, height);
+            else if(secondFacing == null) secondFacing = new Bounds(x, y, width, height);
+            preferredFacing = prefer(preferredFacing, x, y, width, height);
+        }
+
+        private static Bounds prefer(Bounds best, int x, int y, int width, int height){
+            if(best == null){
+                return new Bounds(x, y, width, height);
             }
+            if(preferred(x, y, width, height, best.x, best.y, best.width, best.height)){
+                best.x = x;
+                best.y = y;
+                best.width = width;
+                best.height = height;
+            }
+            return best;
         }
     }
 
     /**
-     * Adapts collected primitive facts to the public Ring-based form. The
+     * Adapts collected facts to the public Ring-based form. The
      * production decision only needs the rings it reads; a test snapshot asks
      * for every recorded ring. Every Ring created here increments the outcome's
      * creation counter at the allocation site.
@@ -242,41 +209,23 @@ public class FactoryStructure{
         info.failureHeight = facts.failureHeight;
         info.failureScore = facts.failureScore;
         if(fullSnapshot){
-            if(facts.hasPreferredLegal){
-                info.preferredLegal = createRing(info, facts.preferredLegalX,
-                    facts.preferredLegalY, facts.preferredLegalWidth, facts.preferredLegalHeight);
-            }
-            if(facts.hasFirstFacing){
-                info.firstFacing = createRing(info, facts.firstFacingX,
-                    facts.firstFacingY, facts.firstFacingWidth, facts.firstFacingHeight);
-            }
-            if(facts.hasSecondFacing){
-                info.secondFacing = createRing(info, facts.secondFacingX,
-                    facts.secondFacingY, facts.secondFacingWidth, facts.secondFacingHeight);
-            }
-            if(facts.hasPreferredFacing){
-                info.preferredFacing = createRing(info, facts.preferredFacingX,
-                    facts.preferredFacingY, facts.preferredFacingWidth, facts.preferredFacingHeight);
-            }
+            info.preferredLegal = createRing(info, facts.preferredLegal);
+            info.firstFacing = createRing(info, facts.firstFacing);
+            info.secondFacing = createRing(info, facts.secondFacing);
+            info.preferredFacing = createRing(info, facts.preferredFacing);
         }else if(facts.facingCount > 0){
-            if(facts.hasFirstFacing){
-                info.firstFacing = createRing(info, facts.firstFacingX,
-                    facts.firstFacingY, facts.firstFacingWidth, facts.firstFacingHeight);
-            }
-            if(facts.hasPreferredFacing){
-                info.preferredFacing = createRing(info, facts.preferredFacingX,
-                    facts.preferredFacingY, facts.preferredFacingWidth, facts.preferredFacingHeight);
-            }
-        }else if(facts.legalCount > 0 && facts.hasPreferredLegal){
-            info.preferredLegal = createRing(info, facts.preferredLegalX,
-                facts.preferredLegalY, facts.preferredLegalWidth, facts.preferredLegalHeight);
+            info.firstFacing = createRing(info, facts.firstFacing);
+            info.preferredFacing = createRing(info, facts.preferredFacing);
+        }else if(facts.legalCount > 0){
+            info.preferredLegal = createRing(info, facts.preferredLegal);
         }
         return info;
     }
 
-    private static Ring createRing(CandidateInfo info, int x, int y, int width, int height){
+    private static Ring createRing(CandidateInfo info, Bounds bounds){
+        if(bounds == null) return null;
         info.ringsCreated++;
-        return new Ring(x, y, width, height);
+        return new Ring(bounds.x, bounds.y, bounds.width, bounds.height);
     }
 
     /**
@@ -482,7 +431,7 @@ public class FactoryStructure{
     //while neither the relevant-change revision nor the world epoch moved. It
     //is cleared before a new revision is used, so no result can cross a world
     //load, a map resize or a real structure change.
-    private static final java.util.IdentityHashMap<Building, CachedScan> sharedScans = new java.util.IdentityHashMap<>();
+    private static final IdentityHashMap<Building, CachedScan> sharedScans = new IdentityHashMap<>();
     private static long sharedRevision = Long.MIN_VALUE;
     private static int sharedEpoch = Integer.MIN_VALUE;
     private static int sharedWidth = -1, sharedHeight = -1;
@@ -528,7 +477,7 @@ public class FactoryStructure{
         queue.clear();
         int mark = workspace.visitMark + 1;
         if(mark == 0){
-            java.util.Arrays.fill(visited, 0);
+            Arrays.fill(visited, 0);
             mark = 1;
         }
         workspace.visitMark = mark;
@@ -670,9 +619,8 @@ public class FactoryStructure{
      */
     private static void applyNesting(Result[] results, Seq<Building> members,
                                      int mapWidth, int mapHeight, ScanCounts counts){
-        java.util.IdentityHashMap<Building, Result> componentResults =
-            new java.util.IdentityHashMap<>();
-        java.util.ArrayList<Integer> order = new java.util.ArrayList<>();
+        IdentityHashMap<Building, Result> componentResults = new IdentityHashMap<>();
+        ArrayList<Integer> order = new ArrayList<>();
         for(int i = 0; i < members.size; i++){
             componentResults.put(members.get(i), results[i]);
             Result result = results[i];
@@ -702,7 +650,7 @@ public class FactoryStructure{
      * the current ring, so recursion only moves to strictly smaller factories.
      */
     private static boolean containsFormedFactory(Result ring,
-                                                 java.util.IdentityHashMap<Building, Result> componentResults,
+                                                 IdentityHashMap<Building, Result> componentResults,
                                                  int mapWidth, int mapHeight, ScanCounts counts){
         int innerLeft = ring.x + thickness, innerBottom = ring.y + thickness;
         int innerRight = ring.x + ring.width - thickness - 1;
@@ -763,8 +711,8 @@ public class FactoryStructure{
         //The tables only grow to the largest local window; reset the part this
         //window uses, including its zero row and column, so the next member
         //never sees the previous member's sums.
-        java.util.Arrays.fill(nonFrame, 0, tableSize, 0);
-        java.util.Arrays.fill(shells, 0, tableSize, 0);
+        Arrays.fill(nonFrame, 0, tableSize, 0);
+        Arrays.fill(shells, 0, tableSize, 0);
 
         for(int wy = 0; wy <= maxY - minY; wy++){
             for(int wx = 0; wx <= maxX - minX; wx++){
@@ -815,10 +763,9 @@ public class FactoryStructure{
             for(int[] entry : entries){
                 int mode = entry.length > 4 ? entry[4] : 0;
                 switch(mode){
-                    case 0 -> facts.addLegal(entry[0], entry[1], entry[2], entry[3], false);
+                    case 0, 3 -> facts.addLegal(entry[0], entry[1], entry[2], entry[3], false);
                     case 1 -> facts.addLegal(entry[0], entry[1], entry[2], entry[3], true);
                     case 2 -> facts.addFacing(entry[0], entry[1], entry[2], entry[3]);
-                    case 3 -> facts.addOtherLegal(entry[0], entry[1], entry[2], entry[3]);
                     default -> throw new IllegalArgumentException("unknown candidate collection mode: " + mode);
                 }
             }
@@ -840,8 +787,8 @@ public class FactoryStructure{
         int stride = buildPrefix(workspace, minX, minY, maxX, maxY, ignored);
         CandidateFacts facts = new CandidateFacts();
         if(reference){
-            evaluateReferenceCandidates(core, workspace, facts, minX, minY, stride,
-                mapWidth, mapHeight, ignored);
+            evaluateContainingCandidates(core, workspace, facts, minX, minY, stride,
+                mapWidth, mapHeight, ignored, true);
         }else{
             evaluateCandidatesTiered(core, workspace, facts, minX, minY, stride,
                 mapWidth, mapHeight, ignored);
@@ -936,8 +883,8 @@ public class FactoryStructure{
         if(out.legalCount > 0) return;
 
         //Tier 3: no legal ring exists, so run the complete failure search.
-        evaluateFailureCandidates(core, workspace, out, originX, originY, stride,
-            mapWidth, mapHeight, counts);
+        evaluateContainingCandidates(core, workspace, out, originX, originY, stride,
+            mapWidth, mapHeight, counts, false);
     }
 
     private static void checkOtherCandidate(int left, int bottom, int width, int height,
@@ -948,7 +895,7 @@ public class FactoryStructure{
         counts.otherLegalGeometryChecked++;
         counts.geometryCandidatesChecked++;
         if(ringClear(nonFrame, shells, stride, originX, originY, left, bottom, width, height)){
-            out.addOtherLegal(left, bottom, width, height);
+            out.addLegal(left, bottom, width, height, false);
         }
     }
 
@@ -974,33 +921,30 @@ public class FactoryStructure{
 
     private static boolean isFacingDomain(int rotation, int left, int bottom,
                                           int width, int height, int coreX, int coreY, int coreSize){
-        if(rotation == 0){
-            return left == coreX
+        if(rotation == 0 || rotation == 2){
+            return left == (rotation == 0 ? coreX : coreX + coreSize - width)
                 && bottom >= coreY + coreSize + thickness - height
                 && bottom <= coreY - thickness;
         }
-        if(rotation == 2){
-            return left == coreX + coreSize - width
-                && bottom >= coreY + coreSize + thickness - height
-                && bottom <= coreY - thickness;
-        }
-        if(rotation == 1){
-            return bottom == coreY
-                && left >= coreX + coreSize + thickness - width
-                && left <= coreX - thickness;
-        }
-        return bottom == coreY + coreSize - height
+        return bottom == (rotation == 1 ? coreY : coreY + coreSize - height)
             && left >= coreX + coreSize + thickness - width
             && left <= coreX - thickness;
     }
 
-    /** Complete old failure scoring, run only after tiers 1 and 2 found no legal ring. */
-    private static void evaluateFailureCandidates(Building core, Workspace workspace, CandidateFacts out,
-                                                  int originX, int originY, int stride,
-                                                  int mapWidth, int mapHeight, ScanCounts counts){
+    /**
+     * Evaluates every 6..26 rectangle that fully contains {@code core} against
+     * the prefix tables. The reference snapshot collects every legal ring; the
+     * failure tier only runs when no legal ring exists, so it shares the same
+     * walk but records just the best failure and its own counter.
+     */
+    private static void evaluateContainingCandidates(Building core, Workspace workspace, CandidateFacts out,
+                                                     int originX, int originY, int stride,
+                                                     int mapWidth, int mapHeight, ScanCounts counts,
+                                                     boolean collectLegal){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
         Tile start = core.tile;
         int coreSize = core.block.size;
+        int coreRotation = core.rotation;
 
         for(int width = minSize; width <= maxSize; width++){
             int leftMin = start.x + 1 - width;
@@ -1017,7 +961,7 @@ public class FactoryStructure{
                         if(bottom < 0 || top >= mapHeight) continue;
                         if(bottom > start.y || top < start.y + coreSize - 1) continue;
 
-                        counts.failureGeometryChecked++;
+                        if(!collectLegal) counts.failureGeometryChecked++;
                         counts.geometryCandidatesChecked++;
                         int innerLeft = left + thickness, innerBottom = bottom + thickness;
                         int innerRight = right - thickness, innerTop = top - thickness;
@@ -1029,6 +973,16 @@ public class FactoryStructure{
                             innerLeft, innerBottom, innerRight, innerTop);
                         boolean inBand = coreInBand(start.x, start.y, coreSize,
                             left, bottom, right, top);
+                        boolean legal = bandGaps == 0 && inBand && interiorShells == 0;
+                        if(legal && collectLegal){
+                            //A structurally legal ring for this core: other cores
+                            //on its band or in its interior do not make it illegal.
+                            boolean facing = facesInside(start.x, start.y, coreSize, coreRotation,
+                                innerLeft, innerBottom, innerRight, innerTop);
+                            out.addLegal(left, bottom, width, height, facing);
+                            continue;
+                        }
+                        if(legal) continue;
 
                         FailReason reason;
                         if(bandGaps > 0){
@@ -1051,79 +1005,6 @@ public class FactoryStructure{
                             out.failureWidth = width;
                             out.failureHeight = height;
                             out.failureScore = score;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /** Evaluates every 6..26 rectangle that fully contains {@code core} against the prefix tables. */
-    private static void evaluateReferenceCandidates(Building core, Workspace workspace, CandidateFacts out,
-                                                    int originX, int originY, int stride,
-                                                    int mapWidth, int mapHeight, ScanCounts counts){
-        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
-        Tile start = core.tile;
-        int coreSize = core.block.size;
-        int coreRotation = core.rotation;
-
-        for(int width = minSize; width <= maxSize; width++){
-            int leftMin = start.x + 1 - width;
-            int leftMax = start.x + 1;
-            for(int height = minSize; height <= maxSize; height++){
-                int bottomMin = start.y + 1 - height;
-                int bottomMax = start.y + 1;
-                for(int left = leftMin; left <= leftMax; left++){
-                    int right = left + width - 1;
-                    if(left < 0 || right >= mapWidth) continue;
-                    if(left > start.x || right < start.x + coreSize - 1) continue;
-                    for(int bottom = bottomMin; bottom <= bottomMax; bottom++){
-                        int top = bottom + height - 1;
-                        if(bottom < 0 || top >= mapHeight) continue;
-                        if(bottom > start.y || top < start.y + coreSize - 1) continue;
-
-                        counts.geometryCandidatesChecked++;
-                        int innerLeft = left + thickness, innerBottom = bottom + thickness;
-                        int innerRight = right - thickness, innerTop = top - thickness;
-
-                        int bandGaps = rect(nonFrame, stride, originX, originY,
-                                left, bottom, right, top)
-                            - rect(nonFrame, stride, originX, originY,
-                                innerLeft, innerBottom, innerRight, innerTop);
-                        int interiorShells = rect(shells, stride, originX, originY,
-                            innerLeft, innerBottom, innerRight, innerTop);
-
-                        boolean inBand = coreInBand(start.x, start.y, coreSize,
-                            left, bottom, right, top);
-                        if(bandGaps == 0 && inBand && interiorShells == 0){
-                            //A structurally legal ring for this core: other cores
-                            //on its band or in its interior do not make it illegal.
-                            boolean facing = facesInside(start.x, start.y, coreSize, coreRotation,
-                                innerLeft, innerBottom, innerRight, innerTop);
-                            out.addLegal(left, bottom, width, height, facing);
-                        }else{
-                            FailReason reason;
-                            if(bandGaps > 0){
-                                reason = FailReason.FRAME_GAP;
-                            }else if(!inBand){
-                                reason = FailReason.CORE_OFF_FRAME;
-                            }else if(interiorShells > 0){
-                                reason = FailReason.INTERIOR_BLOCK;
-                            }else{
-                                reason = FailReason.NONE;
-                            }
-                            int score = bandGaps + interiorShells;
-                            if(reason != FailReason.NONE && (!out.hasFailure || betterFailure(score, reason,
-                                left, bottom, width, height, out.failureScore, out.failureReason,
-                                out.failureX, out.failureY, out.failureWidth, out.failureHeight))){
-                                out.hasFailure = true;
-                                out.failureReason = reason;
-                                out.failureX = left;
-                                out.failureY = bottom;
-                                out.failureWidth = width;
-                                out.failureHeight = height;
-                                out.failureScore = score;
-                            }
                         }
                     }
                 }

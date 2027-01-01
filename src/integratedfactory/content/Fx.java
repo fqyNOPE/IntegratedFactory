@@ -61,19 +61,6 @@ public class Fx{
     }).layer(Layer.blockOver);
 
     /**
-     * Compatibility alias for {@link #collectRay}, not a second effect: the
-     * frozen client probe still compiles against {@code Fx.logisticsLink}
-     * ({@code VisualProbe.java:726,772}) and this task's scope excludes that
-     * file. Both names point at the same instance, so nothing is drawn twice.
-     * Delete the alias together with the next probe change.
-     *
-     * @deprecated the link line was replaced by the collect ray; use
-     * {@link #collectRay}
-     */
-    @Deprecated
-    public static final Effect logisticsLink = collectRay;
-
-    /**
      * One ambient mote of a formed core: it drifts up from a random offset and
      * fades out. The offset comes from the effect id, so one mote keeps its
      * place for its whole lifetime instead of jittering every frame.
