@@ -60,6 +60,12 @@ Case-facing API (all coordinates are tile coordinates):
 ``structure_probe(x, y)``
     Read the runtime-only structure counters of the core at ``(x, y)`` through
     the mod's read-only probe bridge; changes no game state.
+``structure_reference(x, y)``
+    Run the complete pre-tier candidate evaluation read-only through the test
+    bridge and return its candidate fields; changes no game state or counters.
+``structure_production(x, y)``
+    Run the production tiered candidate evaluation read-only through the test
+    bridge and return its candidate fields; changes no game state or counters.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``save(name="verification")`` / ``load(name="verification")``
@@ -469,6 +475,14 @@ class Fixture:
     def structure_probe(self, x, y):
         """Reads the runtime-only structure counters through the read-only bridge."""
         return self.request("structureProbe", x=x, y=y)["counters"]
+
+    def structure_reference(self, x, y):
+        """Runs the read-only complete candidate reference path through the bridge."""
+        return self.request("structureReference", x=x, y=y)["candidate"]
+
+    def structure_production(self, x, y):
+        """Runs the read-only production tiered candidate evaluation through the bridge."""
+        return self.request("structureProduction", x=x, y=y)["candidate"]
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""

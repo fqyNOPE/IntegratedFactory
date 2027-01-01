@@ -141,6 +141,39 @@ public class FactoryStructure{
                 ringsCreated++;
             }
         }
+
+        /**
+         * Accumulates one legal ring in the core's current facing domain. The
+         * tiered scan stops after this domain when any such ring exists, so it
+         * only records the facts the decision needs and never claims that
+         * {@link #legalCount} is the complete legal-ring total.
+         */
+        void addFacing(int x, int y, int width, int height){
+            legalCount++;
+            facingCount++;
+            if(firstFacing == null){
+                firstFacing = new Ring(x, y, width, height);
+                ringsCreated++;
+            }else if(secondFacing == null){
+                secondFacing = new Ring(x, y, width, height);
+                ringsCreated++;
+            }
+            if(preferredFacing == null || preferred(x, y, width, height,
+                preferredFacing.x, preferredFacing.y, preferredFacing.width, preferredFacing.height)){
+                preferredFacing = new Ring(x, y, width, height);
+                ringsCreated++;
+            }
+        }
+
+        /** Accumulates one legal ring outside the current facing domain. */
+        void addOtherLegal(int x, int y, int width, int height){
+            legalCount++;
+            if(preferredLegal == null || preferred(x, y, width, height,
+                preferredLegal.x, preferredLegal.y, preferredLegal.width, preferredLegal.height)){
+                preferredLegal = new Ring(x, y, width, height);
+                ringsCreated++;
+            }
+        }
     }
 
     /**
@@ -259,11 +292,16 @@ public class FactoryStructure{
         int[] visited;
         int visitMark;
         IntSeq queue;
+        /** Runtime-only snapshot of the latest scan's three tier counters; never saved or synced. */
+        int facingGeometryChecked, otherLegalGeometryChecked, failureGeometryChecked;
     }
 
     /** Per-scan work counters accumulated locally and published once when the scan finishes. */
     private static final class ScanCounts{
         int geometryCandidatesChecked;
+        int facingGeometryChecked;
+        int otherLegalGeometryChecked;
+        int failureGeometryChecked;
         int prefixCellsBuilt;
         int ringObjectsCreated;
         int nestingTilesRead;
@@ -445,14 +483,14 @@ public class FactoryStructure{
         CandidateInfo[] infos = new CandidateInfo[members.size];
         for(int i = 0; i < members.size; i++){
             CandidateInfo info = new CandidateInfo();
-            evaluateCandidates(members.get(i), workspace, info, unionMinX, unionMinY, stride,
+            evaluateCandidatesTiered(members.get(i), workspace, info, unionMinX, unionMinY, stride,
                 mapWidth, mapHeight, counts);
             counts.ringObjectsCreated += info.ringsCreated;
             infos[i] = info;
         }
         Result[] results = decideAll(infos);
         applyNesting(results, members, mapWidth, mapHeight, counts);
-        publishCounts(core, members, counts);
+        publishCounts(core, members, counts, workspace);
 
         Result leaderResult = null;
         for(int i = 0; i < members.size; i++){
@@ -492,7 +530,8 @@ public class FactoryStructure{
      * other members of that component carry zero, so summing the counters never
      * double-counts one shared scan.
      */
-    private static void publishCounts(Building leader, Seq<Building> members, ScanCounts counts){
+    private static void publishCounts(Building leader, Seq<Building> members, ScanCounts counts,
+                                      Workspace scanWorkspace){
         for(int i = 0; i < members.size; i++){
             Building member = members.get(i);
             if(!(member instanceof FactoryCore.FactoryCoreBuild build)) continue;
@@ -502,6 +541,12 @@ public class FactoryStructure{
             build.ringObjectsCreated = isLeader ? counts.ringObjectsCreated : 0;
             build.nestingTilesRead = isLeader ? counts.nestingTilesRead : 0;
             build.crossComponentScans = isLeader ? counts.crossComponentScans : 0;
+            Workspace target = isLeader ? scanWorkspace : build.scanWorkspace;
+            if(target != null){
+                target.facingGeometryChecked = isLeader ? counts.facingGeometryChecked : 0;
+                target.otherLegalGeometryChecked = isLeader ? counts.otherLegalGeometryChecked : 0;
+                target.failureGeometryChecked = isLeader ? counts.failureGeometryChecked : 0;
+            }
         }
     }
 
@@ -626,10 +671,260 @@ public class FactoryStructure{
         return stride;
     }
 
+    /**
+     * Read-only reference path: the complete pre-tier candidate evaluation,
+     * kept only for the test bridge to compare fields. It uses a private
+     * workspace and never writes the shared cache or publishes counters.
+     */
+    public static CandidateInfo referenceCandidates(Building core){
+        return candidateSnapshot(core, true);
+    }
+
+    /**
+     * Read-only snapshot through the production tiered evaluator. The test
+     * bridge uses it to compare fields with {@link #referenceCandidates}; it
+     * never writes the shared cache or publishes counters.
+     */
+    public static CandidateInfo productionCandidates(Building core){
+        return candidateSnapshot(core, false);
+    }
+
+    private static CandidateInfo candidateSnapshot(Building core, boolean reference){
+        if(core == null || core.tile == null || !(core.block instanceof FactoryCore)){
+            throw new IllegalArgumentException("not a factory core");
+        }
+        int mapWidth = world.width(), mapHeight = world.height();
+        int x = core.tile.x, y = core.tile.y;
+        int minX = Math.max(0, x - maxSize + 1), minY = Math.max(0, y - maxSize + 1);
+        int maxX = Math.min(mapWidth - 1, x + maxSize - 1);
+        int maxY = Math.min(mapHeight - 1, y + maxSize - 1);
+        Workspace workspace = new Workspace();
+        ScanCounts ignored = new ScanCounts();
+        int stride = buildPrefix(workspace, minX, minY, maxX, maxY, ignored);
+        CandidateInfo info = new CandidateInfo();
+        if(reference){
+            evaluateReferenceCandidates(core, workspace, info, minX, minY, stride,
+                mapWidth, mapHeight, ignored);
+        }else{
+            evaluateCandidatesTiered(core, workspace, info, minX, minY, stride,
+                mapWidth, mapHeight, ignored);
+        }
+        return info;
+    }
+
+    /**
+     * Evaluates candidates in three tiers: the core's facing domain while there
+     * is any facing ring, all remaining core-in-band positions only while no
+     * facing ring exists, and the old complete failure search only when no
+     * legal ring exists at all.
+     */
+    private static void evaluateCandidatesTiered(Building core, Workspace workspace, CandidateInfo out,
+                                                 int originX, int originY, int stride,
+                                                 int mapWidth, int mapHeight, ScanCounts counts){
+        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
+        Tile start = core.tile;
+        int x = start.x, y = start.y;
+        int coreSize = core.block.size;
+        int rotation = core.rotation & 3;
+
+        //Tier 1: only positions from which this fixed rotation can face into
+        //the interior. Those positions already put the whole core in the band
+        //and both arrow tiles in the interior, so only frame/ interior checks remain.
+        for(int width = minSize; width <= maxSize; width++){
+            for(int height = minSize; height <= maxSize; height++){
+                if(rotation == 0 || rotation == 2){
+                    int left = rotation == 0 ? x : x + coreSize - width;
+                    int bottomMin = y + coreSize + thickness - height;
+                    int bottomMax = y - thickness;
+                    for(int bottom = bottomMin; bottom <= bottomMax; bottom++){
+                        if(!insideMap(left, bottom, width, height, mapWidth, mapHeight)) continue;
+                        counts.facingGeometryChecked++;
+                        counts.geometryCandidatesChecked++;
+                        if(ringClear(nonFrame, shells, stride, originX, originY,
+                            left, bottom, width, height)){
+                            out.addFacing(left, bottom, width, height);
+                        }
+                    }
+                }else{
+                    int bottom = rotation == 1 ? y : y + coreSize - height;
+                    int leftMin = x + coreSize + thickness - width;
+                    int leftMax = x - thickness;
+                    for(int left = leftMin; left <= leftMax; left++){
+                        if(!insideMap(left, bottom, width, height, mapWidth, mapHeight)) continue;
+                        counts.facingGeometryChecked++;
+                        counts.geometryCandidatesChecked++;
+                        if(ringClear(nonFrame, shells, stride, originX, originY,
+                            left, bottom, width, height)){
+                            out.addFacing(left, bottom, width, height);
+                        }
+                    }
+                }
+            }
+        }
+        if(out.facingCount > 0) return;
+
+        //Tier 2: every other position whose whole core can lie in the band.
+        //Facing-domain positions are skipped, and the corners that belong to
+        //two bands are visited only once by their left/right-band side.
+        for(int width = minSize; width <= maxSize; width++){
+            for(int height = minSize; height <= maxSize; height++){
+                int bottomMin = y + coreSize - height;
+                int left = x;
+                for(int bottom = bottomMin; bottom <= y; bottom++){
+                    if(isFacingDomain(rotation, left, bottom, width, height, x, y, coreSize)) continue;
+                    checkOtherCandidate(left, bottom, width, height, nonFrame, shells, stride,
+                        originX, originY, mapWidth, mapHeight, counts, out);
+                }
+                left = x + coreSize - width;
+                for(int bottom = bottomMin; bottom <= y; bottom++){
+                    if(isFacingDomain(rotation, left, bottom, width, height, x, y, coreSize)) continue;
+                    checkOtherCandidate(left, bottom, width, height, nonFrame, shells, stride,
+                        originX, originY, mapWidth, mapHeight, counts, out);
+                }
+                int leftMin = x + coreSize - width + 1;
+                int leftMax = x - 1;
+                int topBottom = y + coreSize - height;
+                for(int l = leftMin; l <= leftMax; l++){
+                    if(isFacingDomain(rotation, l, y, width, height, x, y, coreSize)) continue;
+                    checkOtherCandidate(l, y, width, height, nonFrame, shells, stride,
+                        originX, originY, mapWidth, mapHeight, counts, out);
+                }
+                for(int l = leftMin; l <= leftMax; l++){
+                    if(isFacingDomain(rotation, l, topBottom, width, height, x, y, coreSize)) continue;
+                    checkOtherCandidate(l, topBottom, width, height, nonFrame, shells, stride,
+                        originX, originY, mapWidth, mapHeight, counts, out);
+                }
+            }
+        }
+        if(out.legalCount > 0) return;
+
+        //Tier 3: no legal ring exists, so run the complete failure search.
+        evaluateFailureCandidates(core, workspace, out, originX, originY, stride,
+            mapWidth, mapHeight, counts);
+    }
+
+    private static void checkOtherCandidate(int left, int bottom, int width, int height,
+                                            int[] nonFrame, int[] shells, int stride,
+                                            int originX, int originY, int mapWidth, int mapHeight,
+                                            ScanCounts counts, CandidateInfo out){
+        if(!insideMap(left, bottom, width, height, mapWidth, mapHeight)) return;
+        counts.otherLegalGeometryChecked++;
+        counts.geometryCandidatesChecked++;
+        if(ringClear(nonFrame, shells, stride, originX, originY, left, bottom, width, height)){
+            out.addOtherLegal(left, bottom, width, height);
+        }
+    }
+
+    private static boolean insideMap(int left, int bottom, int width, int height,
+                                     int mapWidth, int mapHeight){
+        return left >= 0 && bottom >= 0
+            && left + width <= mapWidth && bottom + height <= mapHeight;
+    }
+
+    private static boolean ringClear(int[] nonFrame, int[] shells, int stride,
+                                     int originX, int originY,
+                                     int left, int bottom, int width, int height){
+        int right = left + width - 1, top = bottom + height - 1;
+        int innerLeft = left + thickness, innerBottom = bottom + thickness;
+        int innerRight = right - thickness, innerTop = top - thickness;
+        int bandGaps = rect(nonFrame, stride, originX, originY, left, bottom, right, top)
+            - rect(nonFrame, stride, originX, originY,
+                innerLeft, innerBottom, innerRight, innerTop);
+        int interiorShells = rect(shells, stride, originX, originY,
+            innerLeft, innerBottom, innerRight, innerTop);
+        return bandGaps == 0 && interiorShells == 0;
+    }
+
+    private static boolean isFacingDomain(int rotation, int left, int bottom,
+                                          int width, int height, int coreX, int coreY, int coreSize){
+        if(rotation == 0){
+            return left == coreX
+                && bottom >= coreY + coreSize + thickness - height
+                && bottom <= coreY - thickness;
+        }
+        if(rotation == 2){
+            return left == coreX + coreSize - width
+                && bottom >= coreY + coreSize + thickness - height
+                && bottom <= coreY - thickness;
+        }
+        if(rotation == 1){
+            return bottom == coreY
+                && left >= coreX + coreSize + thickness - width
+                && left <= coreX - thickness;
+        }
+        return bottom == coreY + coreSize - height
+            && left >= coreX + coreSize + thickness - width
+            && left <= coreX - thickness;
+    }
+
+    /** Complete old failure scoring, run only after tiers 1 and 2 found no legal ring. */
+    private static void evaluateFailureCandidates(Building core, Workspace workspace, CandidateInfo out,
+                                                  int originX, int originY, int stride,
+                                                  int mapWidth, int mapHeight, ScanCounts counts){
+        int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
+        Tile start = core.tile;
+        int coreSize = core.block.size;
+
+        for(int width = minSize; width <= maxSize; width++){
+            int leftMin = start.x + 1 - width;
+            int leftMax = start.x + 1;
+            for(int height = minSize; height <= maxSize; height++){
+                int bottomMin = start.y + 1 - height;
+                int bottomMax = start.y + 1;
+                for(int left = leftMin; left <= leftMax; left++){
+                    int right = left + width - 1;
+                    if(left < 0 || right >= mapWidth) continue;
+                    if(left > start.x || right < start.x + coreSize - 1) continue;
+                    for(int bottom = bottomMin; bottom <= bottomMax; bottom++){
+                        int top = bottom + height - 1;
+                        if(bottom < 0 || top >= mapHeight) continue;
+                        if(bottom > start.y || top < start.y + coreSize - 1) continue;
+
+                        counts.failureGeometryChecked++;
+                        counts.geometryCandidatesChecked++;
+                        int innerLeft = left + thickness, innerBottom = bottom + thickness;
+                        int innerRight = right - thickness, innerTop = top - thickness;
+                        int bandGaps = rect(nonFrame, stride, originX, originY,
+                                left, bottom, right, top)
+                            - rect(nonFrame, stride, originX, originY,
+                                innerLeft, innerBottom, innerRight, innerTop);
+                        int interiorShells = rect(shells, stride, originX, originY,
+                            innerLeft, innerBottom, innerRight, innerTop);
+                        boolean inBand = coreInBand(start.x, start.y, coreSize,
+                            left, bottom, right, top);
+
+                        FailReason reason;
+                        if(bandGaps > 0){
+                            reason = FailReason.FRAME_GAP;
+                        }else if(!inBand){
+                            reason = FailReason.CORE_OFF_FRAME;
+                        }else if(interiorShells > 0){
+                            reason = FailReason.INTERIOR_BLOCK;
+                        }else{
+                            reason = FailReason.NONE;
+                        }
+                        int score = bandGaps + interiorShells;
+                        if(reason != FailReason.NONE && (!out.hasFailure || betterFailure(score, reason,
+                            left, bottom, width, height, out.failureScore, out.failureReason,
+                            out.failureX, out.failureY, out.failureWidth, out.failureHeight))){
+                            out.hasFailure = true;
+                            out.failureReason = reason;
+                            out.failureX = left;
+                            out.failureY = bottom;
+                            out.failureWidth = width;
+                            out.failureHeight = height;
+                            out.failureScore = score;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** Evaluates every 6..26 rectangle that fully contains {@code core} against the prefix tables. */
-    private static void evaluateCandidates(Building core, Workspace workspace, CandidateInfo out,
-                                           int originX, int originY, int stride,
-                                           int mapWidth, int mapHeight, ScanCounts counts){
+    private static void evaluateReferenceCandidates(Building core, Workspace workspace, CandidateInfo out,
+                                                    int originX, int originY, int stride,
+                                                    int mapWidth, int mapHeight, ScanCounts counts){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
         Tile start = core.tile;
         int coreSize = core.block.size;

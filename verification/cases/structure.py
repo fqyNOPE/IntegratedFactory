@@ -2560,15 +2560,16 @@ def test_nested_multilayer_outer_contains_deepest(fx):
 # ---------------------------------------------------------------------------
 # Structure scan performance baseline and runtime probe bridge (task #67)
 #
-# The five work counters are a snapshot of the latest component scan:
-# geometryCandidatesChecked counts complete containing candidates whose prefix
-# and legality checks ran, prefixCellsBuilt counts world tiles read to build the
-# union prefix window, ringObjectsCreated counts Ring objects made while
-# collecting candidates, nestingTilesRead counts interior tiles read by the
-# nesting check and crossComponentScans counts ordinary scans started on other
-# components by that nesting check. The core that led the shared component scan
-# carries the totals; the other members of that component carry zero. The
-# existing scanCount/componentScans/componentBfsVisits stay cumulative.
+# The work counters are a snapshot of the latest component scan:
+# geometryCandidatesChecked is the total of the three tier counters
+# facingGeometryChecked, otherLegalGeometryChecked and failureGeometryChecked;
+# prefixCellsBuilt counts world tiles read to build the union prefix window,
+# ringObjectsCreated counts Ring objects made while collecting candidates,
+# nestingTilesRead counts interior tiles read by the nesting check and
+# crossComponentScans counts ordinary scans started on other components by that
+# nesting check. The core that led the shared component scan carries the
+# totals; the other members of that component carry zero. The existing
+# scanCount/componentScans/componentBfsVisits stay cumulative.
 #
 # Every scenario fixes the 128x128 map, placement, one warm-up scan and three
 # place/remove repetitions; an isolated shell inside the core's dependency box
@@ -2579,10 +2580,12 @@ PROBE_BRIDGE_FIELDS = (
     "scanCount", "componentScans", "componentBfsVisits",
     "geometryCandidatesChecked", "prefixCellsBuilt",
     "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
+    "facingGeometryChecked", "otherLegalGeometryChecked", "failureGeometryChecked",
 )
 PROBE_WORK_FIELDS = (
     "geometryCandidatesChecked", "prefixCellsBuilt",
     "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
+    "facingGeometryChecked", "otherLegalGeometryChecked", "failureGeometryChecked",
 )
 PROBE_MAP_SIZE = 128
 PROBE_REPEATS = 3
@@ -2685,7 +2688,7 @@ def _repeat_components(fx, label, cores, trigger, component_scans_delta, bfs_del
 
 
 def test_structure_probe_single_core_baseline(fx):
-    """A far-from-edge 8x8 core checks exactly 99,225 candidates and 3,481 prefix cells."""
+    """A far-from-edge 8x8 facing core checks only its 4,851 tier-1 candidates."""
     fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
     place_frame(fx, 60, 60, 8, 8)
     anchor = (60, 63)
@@ -2694,11 +2697,14 @@ def test_structure_probe_single_core_baseline(fx):
     check("structure.probe.single.formed", core_state(fx, anchor)["formed"], True)
 
     expected_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 4851,
         "prefixCellsBuilt": 3481,
-        "ringObjectsCreated": 3,
+        "ringObjectsCreated": 2,
         "nestingTilesRead": 16,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     probe = structure_probe(fx, anchor)
     _assert_fields("structure.probe.single.warmup", probe, {
@@ -2730,7 +2736,7 @@ def test_structure_probe_ignores_unrelated_change(fx):
 
 
 def test_structure_probe_shared_band_two_cores(fx):
-    """Two shared-band cores run one component scan and report its per-scan totals."""
+    """Two shared-band facing cores run one scan with two 4,851-position facing domains."""
     fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
     place_frame(fx, 60, 48, 8, 8)
     place_frame(fx, 60, 54, 8, 8)
@@ -2743,11 +2749,14 @@ def test_structure_probe_shared_band_two_cores(fx):
     check("structure.probe.shared-band.bottom-formed", core_state(fx, bottom)["formed"], True)
 
     totals = {
-        "geometryCandidatesChecked": 198450,
+        "geometryCandidatesChecked": 9702,
         "prefixCellsBuilt": 3835,
-        "ringObjectsCreated": 6,
+        "ringObjectsCreated": 4,
         "nestingTilesRead": 32,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 9702,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     probes = [structure_probe(fx, top), structure_probe(fx, bottom)]
     for index, probe in enumerate(probes):
@@ -2761,7 +2770,7 @@ def test_structure_probe_shared_band_two_cores(fx):
 
 
 def test_structure_probe_same_space_conflict(fx):
-    """Two cores facing one space still pay two candidate sets and report no nesting work."""
+    """Two facing cores still pay two facing domains and report no nesting work."""
     fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
     place_frame(fx, 60, 60, 8, 8)
     lower = (62, 60)
@@ -2775,11 +2784,14 @@ def test_structure_probe_same_space_conflict(fx):
         check(f"structure.probe.conflict.{label}-reason", state["failReason"], MULTIPLE_CORES)
 
     totals = {
-        "geometryCandidatesChecked": 198450,
+        "geometryCandidatesChecked": 9702,
         "prefixCellsBuilt": 3481,
-        "ringObjectsCreated": 6,
+        "ringObjectsCreated": 4,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 9702,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     probes = [structure_probe(fx, lower), structure_probe(fx, upper)]
     for index, probe in enumerate(probes):
@@ -2805,18 +2817,24 @@ def test_structure_probe_nested_factory(fx):
     check("structure.probe.nested.inner-formed", inner_state["formed"], True)
 
     outer_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 4851,
         "prefixCellsBuilt": 4489,
-        "ringObjectsCreated": 3,
+        "ringObjectsCreated": 2,
         "nestingTilesRead": 63,
         "crossComponentScans": 1,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     inner_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 4851,
         "prefixCellsBuilt": 3481,
-        "ringObjectsCreated": 3,
+        "ringObjectsCreated": 2,
         "nestingTilesRead": 16,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     outer_probe = structure_probe(fx, (52, 55))
     inner_probe = structure_probe(fx, (56, 59))
@@ -2845,18 +2863,24 @@ def test_structure_probe_broken_inner_outer_forms(fx):
     check("structure.probe.broken-inner.inner-reason", inner_state["failReason"], CORE_OFF_FRAME)
 
     outer_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 4851,
         "prefixCellsBuilt": 4489,
-        "ringObjectsCreated": 3,
+        "ringObjectsCreated": 2,
         "nestingTilesRead": 144,
         "crossComponentScans": 1,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
     }
     inner_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 123921,
         "prefixCellsBuilt": 3481,
         "ringObjectsCreated": 0,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 19845,
+        "failureGeometryChecked": 99225,
     }
     outer_probe = structure_probe(fx, (52, 55))
     inner_probe = structure_probe(fx, (56, 59))
@@ -2871,7 +2895,7 @@ def test_structure_probe_broken_inner_outer_forms(fx):
 
 
 def test_structure_probe_no_legal_ring_component(fx):
-    """A bare core still checks every candidate but builds no Ring and reads no nesting tiles."""
+    """A bare core runs all three tiers but builds no Ring and reads no nesting tiles."""
     fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
     anchor = (60, 60)
     fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
@@ -2879,11 +2903,14 @@ def test_structure_probe_no_legal_ring_component(fx):
     check("structure.probe.no-ring.formed", core_state(fx, anchor)["formed"], False)
 
     expected_work = {
-        "geometryCandidatesChecked": 99225,
+        "geometryCandidatesChecked": 123921,
         "prefixCellsBuilt": 2809,
         "ringObjectsCreated": 0,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
+        "facingGeometryChecked": 4851,
+        "otherLegalGeometryChecked": 19845,
+        "failureGeometryChecked": 99225,
     }
     probe = structure_probe(fx, anchor)
     _assert_fields("structure.probe.no-ring.warmup", probe, {
@@ -2893,3 +2920,342 @@ def test_structure_probe_no_legal_ring_component(fx):
         **expected_work,
     })
     _repeat_single(fx, "structure.probe.no-ring", anchor, expected_work, (75, 75), 4)
+
+
+# ---------------------------------------------------------------------------
+# Tiered structure evaluation (task #68)
+#
+# Tier 1 checks only the fixed-rotation positions that can face inside, tier 2
+# checks the other core-in-band positions only when no facing ring exists, and
+# tier 3 runs the old complete failure search only when there is no legal ring.
+# The reference path is the old complete evaluation, exposed read-only through
+# the test bridge for field-by-field comparison.
+# ---------------------------------------------------------------------------
+
+
+def _tile_in_map(left, bottom, width, height, map_w, map_h):
+    return left >= 0 and bottom >= 0 and left + width <= map_w and bottom + height <= map_h
+
+
+def _facing_domain_positions(core_x, core_y, map_w, map_h, rotation, core_size=2):
+    """The tier-1 facing domain for a rotation, clipped to the map."""
+    positions = set()
+    for w in range(MIN_SIZE, MAX_SIZE + 1):
+        for h in range(MIN_SIZE, MAX_SIZE + 1):
+            if rotation in (EAST, WEST):
+                left = core_x if rotation == EAST else core_x + core_size - w
+                for bottom in range(core_y + core_size + BAND - h, core_y - BAND + 1):
+                    if _tile_in_map(left, bottom, w, h, map_w, map_h):
+                        positions.add((left, bottom, w, h))
+            else:
+                bottom = core_y if rotation == NORTH else core_y + core_size - h
+                for left in range(core_x + core_size + BAND - w, core_x - BAND + 1):
+                    if _tile_in_map(left, bottom, w, h, map_w, map_h):
+                        positions.add((left, bottom, w, h))
+    return positions
+
+
+def _core_in_band_positions(core_x, core_y, map_w, map_h, core_size=2):
+    """All unique 6..26 rectangles whose band contains the whole core."""
+    positions = set()
+    for w in range(MIN_SIZE, MAX_SIZE + 1):
+        for h in range(MIN_SIZE, MAX_SIZE + 1):
+            for left in (core_x, core_x + core_size - w):
+                for bottom in range(core_y + core_size - h, core_y + 1):
+                    if _tile_in_map(left, bottom, w, h, map_w, map_h):
+                        positions.add((left, bottom, w, h))
+            for bottom in (core_y, core_y + core_size - h):
+                for left in range(core_x + core_size - w, core_x + 1):
+                    if _tile_in_map(left, bottom, w, h, map_w, map_h):
+                        positions.add((left, bottom, w, h))
+    return positions
+
+
+def _tier_expected(core_x, core_y, map_w, map_h, rotation):
+    """Returns the tier-1 count and the tier-2 count for the given rotation."""
+    facing = _facing_domain_positions(core_x, core_y, map_w, map_h, rotation)
+    in_band = _core_in_band_positions(core_x, core_y, map_w, map_h)
+    return len(facing), len(in_band - facing)
+
+
+def _assert_facing_candidate_fields(label, production, reference):
+    """Compares the facing facts the tier-1 branch actually decides from."""
+    for field in ("facingCount", "firstFacing", "secondFacing", "preferredFacing"):
+        check(f"{label}.{field}", production[field], reference[field])
+    check(f"{label}.legal-count-is-facing-subset", production["legalCount"], production["facingCount"])
+
+
+def _assert_legal_candidate_fields(label, production, reference):
+    """Compares all legal/facing fields when no facing ring exists."""
+    for field in ("legalCount", "facingCount", "preferredLegal", "preferredFacing",
+                  "firstFacing", "secondFacing"):
+        check(f"{label}.{field}", production[field], reference[field])
+
+
+def _assert_failure_candidate_fields(label, production, reference):
+    """Compares the complete old failure fields when no legal ring exists."""
+    for field in ("hasFailure", "failureReason", "failureX", "failureY",
+                  "failureWidth", "failureHeight", "failureScore"):
+        check(f"{label}.{field}", production[field], reference[field])
+
+
+def _assert_split_counters(label, probes, expected):
+    leaders = [probe for probe in probes if probe["geometryCandidatesChecked"] > 0]
+    check(f"{label}.one-leader", len(leaders), 1)
+    check(f"{label}.leader", leaders[0]["geometryCandidatesChecked"],
+          expected["geometryCandidatesChecked"])
+    for field, value in expected.items():
+        check(f"{label}.leader.{field}", leaders[0][field], value)
+    for probe in probes:
+        if probe["geometryCandidatesChecked"] == 0:
+            for field in expected:
+                check(f"{label}.follower.{field}", probe[field], 0)
+
+
+def test_structure_tiered_facing_core(fx):
+    """A normal facing core checks only its 4,851-position facing domain."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.tiered.facing.formed", core_state(fx, anchor)["formed"], True)
+
+    facing, _ = _tier_expected(anchor[0], anchor[1], PROBE_MAP_SIZE, PROBE_MAP_SIZE, EAST)
+    check("structure.tiered.facing.domain-size", facing, 4851)
+    probe = structure_probe(fx, anchor)
+    check("structure.tiered.facing.count", probe["facingGeometryChecked"], 4851)
+    check("structure.tiered.facing.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.tiered.facing.failure", probe["failureGeometryChecked"], 0)
+    check("structure.tiered.facing.total", probe["geometryCandidatesChecked"], 4851)
+    check("structure.tiered.facing.rings", probe["ringObjectsCreated"], 2)
+
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.facing.reference-count", reference["facingCount"], 1)
+    check("structure.tiered.facing.first-ring", reference["firstFacing"], [60, 60, 8, 8])
+    _assert_facing_candidate_fields("structure.tiered.facing.compare", production, reference)
+
+
+def test_structure_tiered_not_facing_legal_ring(fx):
+    """No facing ring still scans the other 19,845 positions and reports NOT_FACING_INSIDE."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=WEST)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.tiered.other.formed", state["formed"], False)
+    check("structure.tiered.other.reason", state["failReason"], NOT_FACING_INSIDE)
+    check("structure.tiered.other.bounds", bounds(state), (60, 60, 8, 8))
+
+    facing, other = _tier_expected(anchor[0], anchor[1], PROBE_MAP_SIZE, PROBE_MAP_SIZE, WEST)
+    check("structure.tiered.other.facing-domain", facing, 4851)
+    check("structure.tiered.other.expected-other", other, 19845)
+    probe = structure_probe(fx, anchor)
+    check("structure.tiered.other.facing", probe["facingGeometryChecked"], 4851)
+    check("structure.tiered.other.other-count", probe["otherLegalGeometryChecked"], 19845)
+    check("structure.tiered.other.failure", probe["failureGeometryChecked"], 0)
+    check("structure.tiered.other.total", probe["geometryCandidatesChecked"], 24696)
+
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.other.reference-facing", reference["facingCount"], 0)
+    check("structure.tiered.other.reference-legal", reference["legalCount"] > 0, True)
+    check("structure.tiered.other.reference-preferred", reference["preferredLegal"], [60, 60, 8, 8])
+    _assert_legal_candidate_fields("structure.tiered.other.compare", production, reference)
+
+
+def test_structure_tiered_no_legal_ring(fx):
+    """A bare core runs tier 3 and keeps every old failure field."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    anchor = (60, 60)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.tiered.no-legal.formed", state["formed"], False)
+    check("structure.tiered.no-legal.reason", state["failReason"], CORE_OFF_FRAME)
+
+    probe = structure_probe(fx, anchor)
+    check("structure.tiered.no-legal.facing", probe["facingGeometryChecked"], 4851)
+    check("structure.tiered.no-legal.other", probe["otherLegalGeometryChecked"], 19845)
+    check("structure.tiered.no-legal.failure", probe["failureGeometryChecked"], 99225)
+    check("structure.tiered.no-legal.total", probe["geometryCandidatesChecked"], 123921)
+    check("structure.tiered.no-legal.rings", probe["ringObjectsCreated"], 0)
+
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.no-legal.reference-legal", reference["legalCount"], 0)
+    check("structure.tiered.no-legal.reference-facing", reference["facingCount"], 0)
+    check("structure.tiered.no-legal.reference-has-failure", reference["hasFailure"], True)
+    _assert_legal_candidate_fields("structure.tiered.no-legal.compare", production, reference)
+    _assert_failure_candidate_fields("structure.tiered.no-legal.failure-compare", production, reference)
+
+
+def test_structure_tiered_shared_band(fx):
+    """Two shared-band facing cores each pay only tier 1 in one component scan."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 48, 8, 8)
+    place_frame(fx, 60, 54, 8, 8)
+    top = (60, 51)
+    bottom = (60, 57)
+    fx.place(top[0], top[1], CORE, rotation=EAST)
+    fx.place(bottom[0], bottom[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.tiered.shared.top-formed", core_state(fx, top)["formed"], True)
+    check("structure.tiered.shared.bottom-formed", core_state(fx, bottom)["formed"], True)
+
+    probes = [structure_probe(fx, top), structure_probe(fx, bottom)]
+    _assert_split_counters("structure.tiered.shared", probes, {
+        "geometryCandidatesChecked": 9702,
+        "facingGeometryChecked": 9702,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
+        "ringObjectsCreated": 4,
+    })
+    for label, core in (("top", top), ("bottom", bottom)):
+        reference = fx.structure_reference(core[0], core[1])
+        production = fx.structure_production(core[0], core[1])
+        check(f"structure.tiered.shared.{label}-reference", reference["facingCount"], 1)
+        check(f"structure.tiered.shared.{label}-ring", reference["firstFacing"], [60, 48 if label == "top" else 54, 8, 8])
+        _assert_facing_candidate_fields(f"structure.tiered.shared.{label}-compare",
+                                        production, reference)
+
+
+def test_structure_tiered_two_managers(fx):
+    """Two facing cores owning one space both fail MULTIPLE_CORES after tier 1 only."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    lower = (62, 60)
+    upper = (62, 66)
+    fx.place(lower[0], lower[1], CORE, rotation=NORTH)
+    fx.place(upper[0], upper[1], CORE, rotation=SOUTH)
+    fx.tick(1)
+    for label, core in (("lower", lower), ("upper", upper)):
+        state = core_state(fx, core)
+        check(f"structure.tiered.managers.{label}-formed", state["formed"], False)
+        check(f"structure.tiered.managers.{label}-reason", state["failReason"], MULTIPLE_CORES)
+
+    probes = [structure_probe(fx, lower), structure_probe(fx, upper)]
+    _assert_split_counters("structure.tiered.managers", probes, {
+        "geometryCandidatesChecked": 9702,
+        "facingGeometryChecked": 9702,
+        "otherLegalGeometryChecked": 0,
+        "failureGeometryChecked": 0,
+        "ringObjectsCreated": 4,
+    })
+    for label, core in (("lower", lower), ("upper", upper)):
+        reference = fx.structure_reference(core[0], core[1])
+        production = fx.structure_production(core[0], core[1])
+        check(f"structure.tiered.managers.{label}-reference", reference["facingCount"], 1)
+        _assert_facing_candidate_fields(f"structure.tiered.managers.{label}-compare",
+                                        production, reference)
+
+
+def test_structure_tiered_nested(fx):
+    """Outer and inner facing cores each stop at tier 1, and nesting still decides."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_nested_outer(fx, 52, 52, 16, (52, 55), EAST)
+    place_port_factory(fx, 56, 56, 8, (56, 59), EAST)
+    fx.tick(1)
+    outer = core_state(fx, (52, 55))
+    inner = core_state(fx, (56, 59))
+    check("structure.tiered.nested.outer-formed", outer["formed"], False)
+    check("structure.tiered.nested.outer-reason", outer["failReason"], NESTED_FACTORY)
+    check("structure.tiered.nested.inner-formed", inner["formed"], True)
+    for label, anchor in (("outer", (52, 55)), ("inner", (56, 59))):
+        probe = structure_probe(fx, anchor)
+        check(f"structure.tiered.nested.{label}.facing", probe["facingGeometryChecked"], 4851)
+        check(f"structure.tiered.nested.{label}.other", probe["otherLegalGeometryChecked"], 0)
+        check(f"structure.tiered.nested.{label}.failure", probe["failureGeometryChecked"], 0)
+        check(f"structure.tiered.nested.{label}.total", probe["geometryCandidatesChecked"], 4851)
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        check(f"structure.tiered.nested.{label}-reference", reference["facingCount"], 1)
+        _assert_facing_candidate_fields(f"structure.tiered.nested.{label}-compare",
+                                        production, reference)
+
+
+def test_structure_tiered_rotation(fx):
+    """Rotating the same core switches tiers without touching the earlier decision rules."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    check("structure.tiered.rotation.east-formed", core_state(fx, anchor)["formed"], True)
+    for label, rotation in (("west", WEST), ("north", NORTH), ("south", SOUTH)):
+        fx.rotate(anchor[0], anchor[1], rotation)
+        fx.tick(1)
+        state = core_state(fx, anchor)
+        check(f"structure.tiered.rotation.{label}-formed", state["formed"], False)
+        check(f"structure.tiered.rotation.{label}-reason", state["failReason"], NOT_FACING_INSIDE)
+        facing, other = _tier_expected(anchor[0], anchor[1], PROBE_MAP_SIZE, PROBE_MAP_SIZE, rotation)
+        probe = structure_probe(fx, anchor)
+        check(f"structure.tiered.rotation.{label}-facing", probe["facingGeometryChecked"], facing)
+        check(f"structure.tiered.rotation.{label}-other", probe["otherLegalGeometryChecked"], other)
+        check(f"structure.tiered.rotation.{label}-failure", probe["failureGeometryChecked"], 0)
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        _assert_legal_candidate_fields(f"structure.tiered.rotation.{label}-compare",
+                                       production, reference)
+    fx.rotate(anchor[0], anchor[1], EAST)
+    fx.tick(1)
+    check("structure.tiered.rotation.restored-formed", core_state(fx, anchor)["formed"], True)
+    probe = structure_probe(fx, anchor)
+    check("structure.tiered.rotation.restored-facing", probe["facingGeometryChecked"], 4851)
+    check("structure.tiered.rotation.restored-other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.tiered.rotation.restored-failure", probe["failureGeometryChecked"], 0)
+
+
+def test_structure_tiered_map_edge(fx):
+    """A core-facing ring against the map edge clips the domain without changing the result."""
+    fx.reset(48, 48)
+    place_frame(fx, 0, 0, 8, 8)
+    anchor = (0, 3)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.tiered.edge.formed", state["formed"], True)
+    check("structure.tiered.edge.bounds", bounds(state), (0, 0, 8, 8))
+
+    facing, _ = _tier_expected(anchor[0], anchor[1], 48, 48, EAST)
+    check("structure.tiered.edge.domain-size", facing, 861)
+    probe = structure_probe(fx, anchor)
+    check("structure.tiered.edge.facing", probe["facingGeometryChecked"], 861)
+    check("structure.tiered.edge.other", probe["otherLegalGeometryChecked"], 0)
+    check("structure.tiered.edge.failure", probe["failureGeometryChecked"], 0)
+    check("structure.tiered.edge.total", probe["geometryCandidatesChecked"], 861)
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.edge.reference-facing", reference["facingCount"], 1)
+    check("structure.tiered.edge.reference-first", reference["firstFacing"], [0, 0, 8, 8])
+    _assert_facing_candidate_fields("structure.tiered.edge.compare", production, reference)
+
+
+def test_structure_tiered_reference_is_read_only(fx):
+    """The reference and production snapshot paths write no cache and no counter."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    anchor = (60, 63)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+
+    before = structure_probe(fx, anchor)
+    check("structure.tiered.readonly.before-scan-count", before["scanCount"], 0)
+    check("structure.tiered.readonly.before-formed", core_state(fx, anchor)["formed"], False)
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.readonly.reference-facing", reference["facingCount"], 1)
+    check("structure.tiered.readonly.production-facing", production["facingCount"], 1)
+    check("structure.tiered.readonly.still-unscanned", structure_probe(fx, anchor), before)
+    check("structure.tiered.readonly.still-not-formed", core_state(fx, anchor)["formed"], False)
+
+    fx.tick(1)
+    after = structure_probe(fx, anchor)
+    check("structure.tiered.readonly.scan-count", after["scanCount"], 1)
+    check("structure.tiered.readonly.scan-facing", after["facingGeometryChecked"], 4851)
+    check("structure.tiered.readonly.formed", core_state(fx, anchor)["formed"], True)
+    fx.structure_reference(anchor[0], anchor[1])
+    fx.structure_production(anchor[0], anchor[1])
+    check("structure.tiered.readonly.counters-unchanged", structure_probe(fx, anchor), after)
+    check("structure.tiered.readonly.state-unchanged", core_state(fx, anchor)["formed"], True)
