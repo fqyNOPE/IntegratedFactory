@@ -66,6 +66,9 @@ Case-facing API (all coordinates are tile coordinates):
 ``structure_production(x, y)``
     Run the production tiered candidate evaluation read-only through the test
     bridge and return its candidate fields; changes no game state or counters.
+``collect_candidates(entries)``
+    Feed synthetic candidate rows through the production collector and return
+    its candidate fields, including the Ring objects it actually created.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``save(name="verification")`` / ``load(name="verification")``
@@ -483,6 +486,10 @@ class Fixture:
     def structure_production(self, x, y):
         """Runs the read-only production tiered candidate evaluation through the bridge."""
         return self.request("structureProduction", x=x, y=y)["candidate"]
+
+    def collect_candidates(self, entries):
+        """Runs the production candidate collector on synthetic candidate rows."""
+        return self.request("collectCandidates", candidates=entries)["candidate"]
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""

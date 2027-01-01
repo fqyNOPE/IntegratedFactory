@@ -37,7 +37,7 @@ import java.nio.charset.StandardCharsets;
  * {@code canPlace}, {@code beginPlace}, {@code finishPlace}, {@code remove},
  * {@code tick}, {@code read}, {@code set}, {@code config}, {@code boost},
  * {@code rotate}, {@code decideStructure}, {@code structureProbe},
- * {@code structureReference}, {@code structureProduction},
+ * {@code structureReference}, {@code structureProduction}, {@code collectCandidates},
  * {@code save}, {@code load}, {@code quit}.
  * Responses are one line prefixed with {@code @@RSP@@ }; the one-time boot line
  * is prefixed with {@code @@READY@@ }.
@@ -231,6 +231,9 @@ public class HeadlessServer implements ApplicationListener{
             }
             case "structureProduction" -> {
                 return structureCandidates(request, false);
+            }
+            case "collectCandidates" -> {
+                return collectCandidates(request);
             }
             case "save" -> {
                 return save(request);
@@ -633,49 +636,99 @@ public class HeadlessServer implements ApplicationListener{
             if(values == null || values.length != 30){
                 throw new IllegalStateException("structure candidate bridge returned an unexpected shape");
             }
-            Jval candidate = Jval.newObject();
-            candidate.put("legalCount", values[0]);
-            candidate.put("facingCount", values[1]);
-            int index = 2;
-            String[] ringNames = {"preferredLegal", "preferredFacing", "firstFacing", "secondFacing"};
-            for(String name : ringNames){
-                if(values[index] != 0){
-                    Jval ring = Jval.newArray();
-                    ring.add(values[index + 1]);
-                    ring.add(values[index + 2]);
-                    ring.add(values[index + 3]);
-                    ring.add(values[index + 4]);
-                    candidate.put(name, ring);
-                }else{
-                    candidate.put(name, Jval.NULL);
-                }
-                index += 5;
-            }
-            boolean hasFailure = values[index] != 0;
-            candidate.put("hasFailure", hasFailure);
-            String[] reasons = {
-                "NONE", "SIZE_OUT_OF_RANGE", "FRAME_GAP", "MULTIPLE_CORES",
-                "INTERIOR_BLOCK", "CORE_OFF_FRAME", "NOT_FACING_INSIDE",
-                "AMBIGUOUS_SPACE", "NESTED_FACTORY"
-            };
-            int reason = values[index + 1];
-            if(hasFailure && reason >= 0 && reason < reasons.length){
-                candidate.put("failureReason", reasons[reason]);
-            }else{
-                candidate.put("failureReason", Jval.NULL);
-            }
-            candidate.put("failureX", values[index + 2]);
-            candidate.put("failureY", values[index + 3]);
-            candidate.put("failureWidth", values[index + 4]);
-            candidate.put("failureHeight", values[index + 5]);
-            candidate.put("failureScore", values[index + 6]);
-            candidate.put("ringsCreated", values[index + 7]);
-            Jval response = Jval.newObject();
-            response.put("candidate", candidate);
-            return response;
+            return candidateResponse(values);
         }catch(ReflectiveOperationException error){
             throw new IllegalStateException("cannot read structure candidate bridge", error);
         }
+    }
+
+    /**
+     * Feeds synthetic candidate rows through the production collector and
+     * returns the same candidate shape as the read-only snapshots. This tests
+     * the collector's allocation behavior without constructing a world.
+     */
+    static Jval collectCandidates(JsonValue request){
+        JsonValue candidates = request.get("candidates");
+        int count = 0;
+        if(candidates != null){
+            for(JsonValue ignored = candidates.child; ignored != null; ignored = ignored.next) count++;
+        }
+        int[][] rows = new int[count][5];
+        int index = 0;
+        if(candidates != null){
+            for(JsonValue candidate = candidates.child; candidate != null; candidate = candidate.next){
+                rows[index][0] = candidate.getInt("x", 0);
+                rows[index][1] = candidate.getInt("y", 0);
+                rows[index][2] = candidate.getInt("width", 0);
+                rows[index][3] = candidate.getInt("height", 0);
+                String mode = candidate.getString("mode", "legal");
+                rows[index][4] = switch(mode){
+                    case "legal" -> 0;
+                    case "facing" -> 1;
+                    case "facing-domain" -> 2;
+                    case "other-legal" -> 3;
+                    default -> throw new IllegalArgumentException("unknown candidate collection mode: " + mode);
+                };
+                index++;
+            }
+        }
+        try{
+            ClassLoader loader = Vars.content.block("integrated-factory-factory-core")
+                .getClass().getClassLoader();
+            Class<?> bridgeClass = loader.loadClass(
+                "integratedfactory.world.blocks.integrated.StructureProbeBridge");
+            Method collectMethod = bridgeClass.getMethod("collectCandidates", int[][].class);
+            int[] values = (int[])collectMethod.invoke(null, (Object)rows);
+            if(values == null || values.length != 30){
+                throw new IllegalStateException("structure candidate bridge returned an unexpected shape");
+            }
+            return candidateResponse(values);
+        }catch(ReflectiveOperationException error){
+            throw new IllegalStateException("cannot run structure candidate collector", error);
+        }
+    }
+
+    static Jval candidateResponse(int[] values){
+        Jval candidate = Jval.newObject();
+        candidate.put("legalCount", values[0]);
+        candidate.put("facingCount", values[1]);
+        int index = 2;
+        String[] ringNames = {"preferredLegal", "preferredFacing", "firstFacing", "secondFacing"};
+        for(String name : ringNames){
+            if(values[index] != 0){
+                Jval ring = Jval.newArray();
+                ring.add(values[index + 1]);
+                ring.add(values[index + 2]);
+                ring.add(values[index + 3]);
+                ring.add(values[index + 4]);
+                candidate.put(name, ring);
+            }else{
+                candidate.put(name, Jval.NULL);
+            }
+            index += 5;
+        }
+        boolean hasFailure = values[index] != 0;
+        candidate.put("hasFailure", hasFailure);
+        String[] reasons = {
+            "NONE", "SIZE_OUT_OF_RANGE", "FRAME_GAP", "MULTIPLE_CORES",
+            "INTERIOR_BLOCK", "CORE_OFF_FRAME", "NOT_FACING_INSIDE",
+            "AMBIGUOUS_SPACE", "NESTED_FACTORY"
+        };
+        int reason = values[index + 1];
+        if(hasFailure && reason >= 0 && reason < reasons.length){
+            candidate.put("failureReason", reasons[reason]);
+        }else{
+            candidate.put("failureReason", Jval.NULL);
+        }
+        candidate.put("failureX", values[index + 2]);
+        candidate.put("failureY", values[index + 3]);
+        candidate.put("failureWidth", values[index + 4]);
+        candidate.put("failureHeight", values[index + 5]);
+        candidate.put("failureScore", values[index + 6]);
+        candidate.put("ringsCreated", values[index + 7]);
+        Jval response = Jval.newObject();
+        response.put("candidate", candidate);
+        return response;
     }
 
     static int[] ringValues(JsonValue value){

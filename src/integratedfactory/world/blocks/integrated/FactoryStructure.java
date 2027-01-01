@@ -111,8 +111,32 @@ public class FactoryStructure{
         public Ring preferredLegal;
         public Ring preferredFacing;
         public Ring firstFacing, secondFacing;
-        /** Ring objects created by {@link #addLegal} for this per-scan candidate outcome. */
+        /** Ring objects actually created when this outcome was adapted to the public Ring form. */
         int ringsCreated;
+
+        boolean hasFailure;
+        FailReason failureReason = FailReason.NONE;
+        int failureX, failureY, failureWidth, failureHeight;
+        int failureScore = Integer.MAX_VALUE;
+    }
+
+    /**
+     * Per-core facts collected during a scan. Bounds stay in plain int fields
+     * so a better legal or facing candidate updates them without allocating a
+     * Ring; {@link #toCandidateInfo} materializes Rings only when the facts
+     * enter the public decision adapter or a test snapshot.
+     */
+    private static final class CandidateFacts{
+        int legalCount;
+        int facingCount;
+        boolean hasPreferredLegal;
+        int preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight;
+        boolean hasPreferredFacing;
+        int preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight;
+        boolean hasFirstFacing;
+        int firstFacingX, firstFacingY, firstFacingWidth, firstFacingHeight;
+        boolean hasSecondFacing;
+        int secondFacingX, secondFacingY, secondFacingWidth, secondFacingHeight;
 
         boolean hasFailure;
         FailReason failureReason = FailReason.NONE;
@@ -121,24 +145,36 @@ public class FactoryStructure{
 
         void addLegal(int x, int y, int width, int height, boolean facing){
             legalCount++;
-            if(preferredLegal == null || preferred(x, y, width, height,
-                preferredLegal.x, preferredLegal.y, preferredLegal.width, preferredLegal.height)){
-                preferredLegal = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasPreferredLegal || preferred(x, y, width, height,
+                preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight)){
+                hasPreferredLegal = true;
+                preferredLegalX = x;
+                preferredLegalY = y;
+                preferredLegalWidth = width;
+                preferredLegalHeight = height;
             }
             if(!facing) return;
             facingCount++;
-            if(firstFacing == null){
-                firstFacing = new Ring(x, y, width, height);
-                ringsCreated++;
-            }else if(secondFacing == null){
-                secondFacing = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasFirstFacing){
+                hasFirstFacing = true;
+                firstFacingX = x;
+                firstFacingY = y;
+                firstFacingWidth = width;
+                firstFacingHeight = height;
+            }else if(!hasSecondFacing){
+                hasSecondFacing = true;
+                secondFacingX = x;
+                secondFacingY = y;
+                secondFacingWidth = width;
+                secondFacingHeight = height;
             }
-            if(preferredFacing == null || preferred(x, y, width, height,
-                preferredFacing.x, preferredFacing.y, preferredFacing.width, preferredFacing.height)){
-                preferredFacing = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasPreferredFacing || preferred(x, y, width, height,
+                preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight)){
+                hasPreferredFacing = true;
+                preferredFacingX = x;
+                preferredFacingY = y;
+                preferredFacingWidth = width;
+                preferredFacingHeight = height;
             }
         }
 
@@ -151,29 +187,96 @@ public class FactoryStructure{
         void addFacing(int x, int y, int width, int height){
             legalCount++;
             facingCount++;
-            if(firstFacing == null){
-                firstFacing = new Ring(x, y, width, height);
-                ringsCreated++;
-            }else if(secondFacing == null){
-                secondFacing = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasFirstFacing){
+                hasFirstFacing = true;
+                firstFacingX = x;
+                firstFacingY = y;
+                firstFacingWidth = width;
+                firstFacingHeight = height;
+            }else if(!hasSecondFacing){
+                hasSecondFacing = true;
+                secondFacingX = x;
+                secondFacingY = y;
+                secondFacingWidth = width;
+                secondFacingHeight = height;
             }
-            if(preferredFacing == null || preferred(x, y, width, height,
-                preferredFacing.x, preferredFacing.y, preferredFacing.width, preferredFacing.height)){
-                preferredFacing = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasPreferredFacing || preferred(x, y, width, height,
+                preferredFacingX, preferredFacingY, preferredFacingWidth, preferredFacingHeight)){
+                hasPreferredFacing = true;
+                preferredFacingX = x;
+                preferredFacingY = y;
+                preferredFacingWidth = width;
+                preferredFacingHeight = height;
             }
         }
 
         /** Accumulates one legal ring outside the current facing domain. */
         void addOtherLegal(int x, int y, int width, int height){
             legalCount++;
-            if(preferredLegal == null || preferred(x, y, width, height,
-                preferredLegal.x, preferredLegal.y, preferredLegal.width, preferredLegal.height)){
-                preferredLegal = new Ring(x, y, width, height);
-                ringsCreated++;
+            if(!hasPreferredLegal || preferred(x, y, width, height,
+                preferredLegalX, preferredLegalY, preferredLegalWidth, preferredLegalHeight)){
+                hasPreferredLegal = true;
+                preferredLegalX = x;
+                preferredLegalY = y;
+                preferredLegalWidth = width;
+                preferredLegalHeight = height;
             }
         }
+    }
+
+    /**
+     * Adapts collected primitive facts to the public Ring-based form. The
+     * production decision only needs the rings it reads; a test snapshot asks
+     * for every recorded ring. Every Ring created here increments the outcome's
+     * creation counter at the allocation site.
+     */
+    private static CandidateInfo toCandidateInfo(CandidateFacts facts, boolean fullSnapshot){
+        CandidateInfo info = new CandidateInfo();
+        info.legalCount = facts.legalCount;
+        info.facingCount = facts.facingCount;
+        info.hasFailure = facts.hasFailure;
+        info.failureReason = facts.failureReason;
+        info.failureX = facts.failureX;
+        info.failureY = facts.failureY;
+        info.failureWidth = facts.failureWidth;
+        info.failureHeight = facts.failureHeight;
+        info.failureScore = facts.failureScore;
+        if(fullSnapshot){
+            if(facts.hasPreferredLegal){
+                info.preferredLegal = createRing(info, facts.preferredLegalX,
+                    facts.preferredLegalY, facts.preferredLegalWidth, facts.preferredLegalHeight);
+            }
+            if(facts.hasFirstFacing){
+                info.firstFacing = createRing(info, facts.firstFacingX,
+                    facts.firstFacingY, facts.firstFacingWidth, facts.firstFacingHeight);
+            }
+            if(facts.hasSecondFacing){
+                info.secondFacing = createRing(info, facts.secondFacingX,
+                    facts.secondFacingY, facts.secondFacingWidth, facts.secondFacingHeight);
+            }
+            if(facts.hasPreferredFacing){
+                info.preferredFacing = createRing(info, facts.preferredFacingX,
+                    facts.preferredFacingY, facts.preferredFacingWidth, facts.preferredFacingHeight);
+            }
+        }else if(facts.facingCount > 0){
+            if(facts.hasFirstFacing){
+                info.firstFacing = createRing(info, facts.firstFacingX,
+                    facts.firstFacingY, facts.firstFacingWidth, facts.firstFacingHeight);
+            }
+            if(facts.hasPreferredFacing){
+                info.preferredFacing = createRing(info, facts.preferredFacingX,
+                    facts.preferredFacingY, facts.preferredFacingWidth, facts.preferredFacingHeight);
+            }
+        }else if(facts.legalCount > 0 && facts.hasPreferredLegal){
+            info.preferredLegal = createRing(info, facts.preferredLegalX,
+                facts.preferredLegalY, facts.preferredLegalWidth, facts.preferredLegalHeight);
+        }
+        return info;
+    }
+
+    private static Ring createRing(CandidateInfo info, int x, int y, int width, int height){
+        info.ringsCreated++;
+        return new Ring(x, y, width, height);
     }
 
     /**
@@ -476,7 +579,7 @@ public class FactoryStructure{
         //wide union window is built; the reused workspace only grows to the
         //fixed maximum local window instead of the component span.
         ScanCounts counts = new ScanCounts();
-        CandidateInfo[] infos = new CandidateInfo[members.size];
+        CandidateFacts[] facts = new CandidateFacts[members.size];
         for(int i = 0; i < members.size; i++){
             Building member = members.get(i);
             int coreX = member.tile.x, coreY = member.tile.y;
@@ -486,9 +589,14 @@ public class FactoryStructure{
             int windowMaxY = Math.min(mapHeight - 1, coreY + maxSize);
             int stride = buildPrefix(workspace, windowMinX, windowMinY,
                 windowMaxX, windowMaxY, counts);
-            CandidateInfo info = new CandidateInfo();
-            evaluateCandidatesTiered(member, workspace, info, windowMinX, windowMinY, stride,
+            CandidateFacts fact = new CandidateFacts();
+            evaluateCandidatesTiered(member, workspace, fact, windowMinX, windowMinY, stride,
                 mapWidth, mapHeight, counts);
+            facts[i] = fact;
+        }
+        CandidateInfo[] infos = new CandidateInfo[members.size];
+        for(int i = 0; i < members.size; i++){
+            CandidateInfo info = toCandidateInfo(facts[i], false);
             counts.ringObjectsCreated += info.ringsCreated;
             infos[i] = info;
         }
@@ -694,6 +802,30 @@ public class FactoryStructure{
         return candidateSnapshot(core, false);
     }
 
+    /**
+     * Test-only entry point: feeds synthetic candidates through the same
+     * collector methods the scans use, then returns the resulting outcome.
+     * Each row is {@code {x, y, width, height, mode}} where mode 0 adds a
+     * non-facing legal ring, 1 a facing legal ring, 2 a facing-domain ring and
+     * 3 a non-facing legal ring from the other-legal tier.
+     */
+    static CandidateInfo collectCandidates(int[][] entries){
+        CandidateFacts facts = new CandidateFacts();
+        if(entries != null){
+            for(int[] entry : entries){
+                int mode = entry.length > 4 ? entry[4] : 0;
+                switch(mode){
+                    case 0 -> facts.addLegal(entry[0], entry[1], entry[2], entry[3], false);
+                    case 1 -> facts.addLegal(entry[0], entry[1], entry[2], entry[3], true);
+                    case 2 -> facts.addFacing(entry[0], entry[1], entry[2], entry[3]);
+                    case 3 -> facts.addOtherLegal(entry[0], entry[1], entry[2], entry[3]);
+                    default -> throw new IllegalArgumentException("unknown candidate collection mode: " + mode);
+                }
+            }
+        }
+        return toCandidateInfo(facts, true);
+    }
+
     private static CandidateInfo candidateSnapshot(Building core, boolean reference){
         if(core == null || core.tile == null || !(core.block instanceof FactoryCore)){
             throw new IllegalArgumentException("not a factory core");
@@ -706,15 +838,15 @@ public class FactoryStructure{
         Workspace workspace = new Workspace();
         ScanCounts ignored = new ScanCounts();
         int stride = buildPrefix(workspace, minX, minY, maxX, maxY, ignored);
-        CandidateInfo info = new CandidateInfo();
+        CandidateFacts facts = new CandidateFacts();
         if(reference){
-            evaluateReferenceCandidates(core, workspace, info, minX, minY, stride,
+            evaluateReferenceCandidates(core, workspace, facts, minX, minY, stride,
                 mapWidth, mapHeight, ignored);
         }else{
-            evaluateCandidatesTiered(core, workspace, info, minX, minY, stride,
+            evaluateCandidatesTiered(core, workspace, facts, minX, minY, stride,
                 mapWidth, mapHeight, ignored);
         }
-        return info;
+        return toCandidateInfo(facts, true);
     }
 
     /**
@@ -723,7 +855,7 @@ public class FactoryStructure{
      * facing ring exists, and the old complete failure search only when no
      * legal ring exists at all.
      */
-    private static void evaluateCandidatesTiered(Building core, Workspace workspace, CandidateInfo out,
+    private static void evaluateCandidatesTiered(Building core, Workspace workspace, CandidateFacts out,
                                                  int originX, int originY, int stride,
                                                  int mapWidth, int mapHeight, ScanCounts counts){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
@@ -811,7 +943,7 @@ public class FactoryStructure{
     private static void checkOtherCandidate(int left, int bottom, int width, int height,
                                             int[] nonFrame, int[] shells, int stride,
                                             int originX, int originY, int mapWidth, int mapHeight,
-                                            ScanCounts counts, CandidateInfo out){
+                                            ScanCounts counts, CandidateFacts out){
         if(!insideMap(left, bottom, width, height, mapWidth, mapHeight)) return;
         counts.otherLegalGeometryChecked++;
         counts.geometryCandidatesChecked++;
@@ -863,7 +995,7 @@ public class FactoryStructure{
     }
 
     /** Complete old failure scoring, run only after tiers 1 and 2 found no legal ring. */
-    private static void evaluateFailureCandidates(Building core, Workspace workspace, CandidateInfo out,
+    private static void evaluateFailureCandidates(Building core, Workspace workspace, CandidateFacts out,
                                                   int originX, int originY, int stride,
                                                   int mapWidth, int mapHeight, ScanCounts counts){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
@@ -927,7 +1059,7 @@ public class FactoryStructure{
     }
 
     /** Evaluates every 6..26 rectangle that fully contains {@code core} against the prefix tables. */
-    private static void evaluateReferenceCandidates(Building core, Workspace workspace, CandidateInfo out,
+    private static void evaluateReferenceCandidates(Building core, Workspace workspace, CandidateFacts out,
                                                     int originX, int originY, int stride,
                                                     int mapWidth, int mapHeight, ScanCounts counts){
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;

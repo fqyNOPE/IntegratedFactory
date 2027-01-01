@@ -62,6 +62,14 @@ public final class StructureProbeBridge{
         return candidateValues(FactoryStructure.productionCandidates(build));
     }
 
+    /**
+     * Feeds synthetic candidate rows through the production collector and
+     * returns the resulting outcome in the same layout as the snapshots.
+     */
+    public static int[] collectCandidates(int[][] entries){
+        return candidateValues(FactoryStructure.collectCandidates(entries));
+    }
+
     private static int[] candidateValues(FactoryStructure.CandidateInfo info){
         int[] values = new int[30];
         values[0] = info.legalCount;

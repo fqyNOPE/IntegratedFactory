@@ -2564,7 +2564,8 @@ def test_nested_multilayer_outer_contains_deepest(fx):
 # geometryCandidatesChecked is the total of the three tier counters
 # facingGeometryChecked, otherLegalGeometryChecked and failureGeometryChecked;
 # prefixCellsBuilt counts world tiles read to build the per-member local prefix windows,
-# ringObjectsCreated counts Ring objects made while collecting candidates,
+# ringObjectsCreated counts Ring objects made when candidate facts are adapted
+# to the public Ring form (collecting candidates itself allocates none),
 # nestingTilesRead counts interior tiles read by the nesting check and
 # crossComponentScans counts ordinary scans started on other components by that
 # nesting check. The core that led the shared component scan carries the
@@ -2714,6 +2715,7 @@ def test_structure_probe_single_core_baseline(fx):
         "componentBfsVisits": 48,
         **expected_work,
     })
+    _assert_ring_budget("structure.probe.single", [probe], 1)
     _repeat_single(fx, "structure.probe.single", anchor, expected_work, (75, 75), 48)
 
 
@@ -2766,6 +2768,7 @@ def test_structure_probe_shared_band_two_cores(fx):
           sum(probe["componentScans"] for probe in probes), 1)
     check("structure.probe.shared-band.bfs-visits",
           sum(probe["componentBfsVisits"] for probe in probes), 80)
+    _assert_ring_budget("structure.probe.shared-band", probes, 2)
     _assert_split_leader("structure.probe.shared-band", probes, totals)
     _repeat_split_component(fx, "structure.probe.shared-band", (top, bottom), (75, 54), totals, 80)
 
@@ -2801,6 +2804,7 @@ def test_structure_probe_same_space_conflict(fx):
           sum(probe["componentScans"] for probe in probes), 1)
     check("structure.probe.conflict.bfs-visits",
           sum(probe["componentBfsVisits"] for probe in probes), 48)
+    _assert_ring_budget("structure.probe.conflict", probes, 2)
     _assert_split_leader("structure.probe.conflict", probes, totals)
     _repeat_split_component(fx, "structure.probe.conflict", (lower, upper), (75, 63), totals, 48)
 
@@ -2845,6 +2849,7 @@ def test_structure_probe_nested_factory(fx):
     _assert_fields("structure.probe.nested.inner", inner_probe, {
         "scanCount": 1, "componentScans": 1, "componentBfsVisits": 48, **inner_work,
     })
+    _assert_ring_budget("structure.probe.nested", [outer_probe, inner_probe], 2)
     _repeat_components(fx, "structure.probe.nested",
                        (((52, 55), outer_work), ((56, 59), inner_work)), (75, 70), 2, 160)
 
@@ -2891,6 +2896,7 @@ def test_structure_probe_broken_inner_outer_forms(fx):
     _assert_fields("structure.probe.broken-inner.inner", inner_probe, {
         "scanCount": 1, "componentScans": 1, "componentBfsVisits": 47, **inner_work,
     })
+    _assert_ring_budget("structure.probe.broken-inner", [outer_probe, inner_probe], 2)
     _repeat_components(fx, "structure.probe.broken-inner",
                        (((52, 55), outer_work), ((56, 59), inner_work)), (75, 70), 2, 159)
 
@@ -2920,6 +2926,7 @@ def test_structure_probe_no_legal_ring_component(fx):
         "componentBfsVisits": 4,
         **expected_work,
     })
+    _assert_ring_budget("structure.probe.no-ring", [probe], 1)
     _repeat_single(fx, "structure.probe.no-ring", anchor, expected_work, (75, 75), 4)
 
 
@@ -3336,6 +3343,7 @@ def test_structure_probe_long_chain_local_prefix_budget(fx):
     check("structure.local-prefix.chain.workspace-max-capacity",
           max(probe["workspacePrefixCapacity"] for probe in probes),
           local_prefix_capacity)
+    _assert_ring_budget("structure.local-prefix.chain", probes, member_count)
 
     for index, anchor in enumerate(anchors):
         reference = fx.structure_reference(anchor[0], anchor[1])
@@ -3344,3 +3352,128 @@ def test_structure_probe_long_chain_local_prefix_budget(fx):
                                        production, reference)
         _assert_failure_candidate_fields(f"structure.local-prefix.chain.{index}.failure",
                                          production, reference)
+
+
+# ---------------------------------------------------------------------------
+# Candidate collection allocation behavior (task #70)
+#
+# The collector keeps ring bounds in primitive fields, so adding a better legal
+# or facing candidate never allocates a Ring. Ring objects are made only when
+# an outcome enters the public decision adapter or a test snapshot.
+# ---------------------------------------------------------------------------
+
+
+def _assert_ring_budget(label, probes, members):
+    total = sum(probe["ringObjectsCreated"] for probe in probes)
+    check(f"{label}.ring-budget", total <= 2 * members, True)
+
+
+def _collector_entries(count, mode):
+    """Builds candidates in strictly improving order so every one is preferred."""
+    entries = []
+    for index in range(count):
+        size = MAX_SIZE - index
+        entries.append({
+            "x": 4 + index,
+            "y": 10 + index,
+            "width": size,
+            "height": size,
+            "mode": mode,
+        })
+    return entries
+
+
+def test_structure_candidate_collection_allocations(fx):
+    """Adding many better legal or facing candidates creates no growing Ring count."""
+    small_count, large_count = 2, 12
+    first = [4, 10, 26, 26]
+    second = [5, 11, 25, 25]
+
+    for mode in ("legal", "facing", "facing-domain", "other-legal"):
+        small = fx.collect_candidates(_collector_entries(small_count, mode))
+        large = fx.collect_candidates(_collector_entries(large_count, mode))
+        check(f"structure.collector.{mode}.small-legal", small["legalCount"], small_count)
+        check(f"structure.collector.{mode}.large-legal", large["legalCount"], large_count)
+        check(f"structure.collector.{mode}.no-growth",
+              large["ringsCreated"], small["ringsCreated"])
+
+        last_x = 4 + large_count - 1
+        last_y = 10 + large_count - 1
+        last_size = MAX_SIZE - (large_count - 1)
+        last = [last_x, last_y, last_size, last_size]
+        if mode in ("legal", "facing", "other-legal"):
+            check(f"structure.collector.{mode}.preferred-legal",
+                  large["preferredLegal"], last)
+        else:
+            check(f"structure.collector.{mode}.no-preferred-legal",
+                  large["preferredLegal"], None)
+
+        if mode in ("facing", "facing-domain"):
+            check(f"structure.collector.{mode}.facing-count",
+                  large["facingCount"], large_count)
+            check(f"structure.collector.{mode}.first-facing", large["firstFacing"], first)
+            check(f"structure.collector.{mode}.second-facing", large["secondFacing"], second)
+            check(f"structure.collector.{mode}.preferred-facing",
+                  large["preferredFacing"], last)
+        else:
+            check(f"structure.collector.{mode}.no-facing-count",
+                  large["facingCount"], 0)
+            check(f"structure.collector.{mode}.no-first-facing",
+                  large["firstFacing"], None)
+            check(f"structure.collector.{mode}.no-second-facing",
+                  large["secondFacing"], None)
+            check(f"structure.collector.{mode}.no-preferred-facing",
+                  large["preferredFacing"], None)
+
+
+def place_shared_band_legal_rings(fx):
+    """Two overlapping 8x8 frames share a band; one core is legal in both."""
+    fx.reset(PROBE_MAP_SIZE, PROBE_MAP_SIZE)
+    place_frame(fx, 60, 60, 8, 8)
+    place_frame(fx, 66, 60, 8, 8)
+    anchor = (66, 63)
+    return anchor
+
+
+def test_structure_multiple_legal_rings_not_facing(fx):
+    """A core legal in two rings but facing neither keeps NOT_FACING_INSIDE and its bounds."""
+    anchor = place_shared_band_legal_rings(fx)
+    fx.place(anchor[0], anchor[1], CORE, rotation=NORTH)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.multi-legal.not-facing-formed", state["formed"], False)
+    check("structure.multi-legal.not-facing-reason", state["failReason"], NOT_FACING_INSIDE)
+    check("structure.multi-legal.not-facing-bounds", bounds(state), (60, 60, 8, 8))
+
+    probe = structure_probe(fx, anchor)
+    _assert_ring_budget("structure.multi-legal.not-facing", [probe], 1)
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.multi-legal.not-facing.reference-legal", reference["legalCount"], 2)
+    check("structure.multi-legal.not-facing.reference-facing", reference["facingCount"], 0)
+    check("structure.multi-legal.not-facing.reference-preferred",
+          reference["preferredLegal"], [60, 60, 8, 8])
+    _assert_legal_candidate_fields("structure.multi-legal.not-facing.compare",
+                                   production, reference)
+
+
+def test_structure_multiple_legal_rings_one_facing(fx):
+    """A core legal in two rings and facing one still owns only the facing ring."""
+    anchor = place_shared_band_legal_rings(fx)
+    fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    fx.tick(1)
+    state = core_state(fx, anchor)
+    check("structure.multi-legal.one-facing-formed", state["formed"], True)
+    check("structure.multi-legal.one-facing-reason", state["failReason"], NONE)
+    check("structure.multi-legal.one-facing-bounds", bounds(state), (66, 60, 8, 8))
+
+    probe = structure_probe(fx, anchor)
+    _assert_ring_budget("structure.multi-legal.one-facing", [probe], 1)
+    reference = fx.structure_reference(anchor[0], anchor[1])
+    production = fx.structure_production(anchor[0], anchor[1])
+    check("structure.multi-legal.one-facing.reference-legal", reference["legalCount"], 2)
+    check("structure.multi-legal.one-facing.reference-facing", reference["facingCount"], 1)
+    check("structure.multi-legal.one-facing.reference-first",
+          reference["firstFacing"], [66, 60, 8, 8])
+    _assert_facing_candidate_fields("structure.multi-legal.one-facing.compare",
+                                    production, reference)
