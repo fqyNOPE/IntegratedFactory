@@ -471,19 +471,23 @@ public class FactoryStructure{
             }
         }
 
-        //All member candidate windows lie in this one expanded component box:
-        //anchors are component tiles and a candidate reads at most maxSize away.
+        //Every member evaluates only the candidates around its own anchor, so
+        //each one gets a local prefix window clipped to the map. No component-
+        //wide union window is built; the reused workspace only grows to the
+        //fixed maximum local window instead of the component span.
         ScanCounts counts = new ScanCounts();
-        int unionMinX = Math.max(0, minX - maxSize + 1);
-        int unionMinY = Math.max(0, minY - maxSize + 1);
-        int unionMaxX = Math.min(mapWidth - 1, maxX + maxSize);
-        int unionMaxY = Math.min(mapHeight - 1, maxY + maxSize);
-        int stride = buildPrefix(workspace, unionMinX, unionMinY, unionMaxX, unionMaxY, counts);
-
         CandidateInfo[] infos = new CandidateInfo[members.size];
         for(int i = 0; i < members.size; i++){
+            Building member = members.get(i);
+            int coreX = member.tile.x, coreY = member.tile.y;
+            int windowMinX = Math.max(0, coreX - maxSize + 1);
+            int windowMinY = Math.max(0, coreY - maxSize + 1);
+            int windowMaxX = Math.min(mapWidth - 1, coreX + maxSize);
+            int windowMaxY = Math.min(mapHeight - 1, coreY + maxSize);
+            int stride = buildPrefix(workspace, windowMinX, windowMinY,
+                windowMaxX, windowMaxY, counts);
             CandidateInfo info = new CandidateInfo();
-            evaluateCandidatesTiered(members.get(i), workspace, info, unionMinX, unionMinY, stride,
+            evaluateCandidatesTiered(member, workspace, info, windowMinX, windowMinY, stride,
                 mapWidth, mapHeight, counts);
             counts.ringObjectsCreated += info.ringsCreated;
             infos[i] = info;
@@ -637,7 +641,7 @@ public class FactoryStructure{
             Math.min(mapWidth - 1, coreX + maxSize), Math.min(mapHeight - 1, coreY + maxSize));
     }
 
-    /** Fills the two prefix tables for the inclusive rectangle and returns its stride. */
+    /** Fills the two prefix tables for one local inclusive window and returns its stride. */
     private static int buildPrefix(Workspace workspace, int minX, int minY, int maxX, int maxY,
                                    ScanCounts counts){
         int stride = maxX - minX + 2;
@@ -648,8 +652,9 @@ public class FactoryStructure{
             workspace.shells = new int[tableSize];
         }
         int[] nonFrame = workspace.nonFrame, shells = workspace.shells;
-        //The tables only grow; reset the part this window uses, including its zero
-        //row and column, so a moved window or shared window sees no old sums.
+        //The tables only grow to the largest local window; reset the part this
+        //window uses, including its zero row and column, so the next member
+        //never sees the previous member's sums.
         java.util.Arrays.fill(nonFrame, 0, tableSize, 0);
         java.util.Arrays.fill(shells, 0, tableSize, 0);
 
@@ -696,8 +701,8 @@ public class FactoryStructure{
         int mapWidth = world.width(), mapHeight = world.height();
         int x = core.tile.x, y = core.tile.y;
         int minX = Math.max(0, x - maxSize + 1), minY = Math.max(0, y - maxSize + 1);
-        int maxX = Math.min(mapWidth - 1, x + maxSize - 1);
-        int maxY = Math.min(mapHeight - 1, y + maxSize - 1);
+        int maxX = Math.min(mapWidth - 1, x + maxSize);
+        int maxY = Math.min(mapHeight - 1, y + maxSize);
         Workspace workspace = new Workspace();
         ScanCounts ignored = new ScanCounts();
         int stride = buildPrefix(workspace, minX, minY, maxX, maxY, ignored);

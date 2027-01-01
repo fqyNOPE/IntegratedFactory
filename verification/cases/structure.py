@@ -2563,7 +2563,7 @@ def test_nested_multilayer_outer_contains_deepest(fx):
 # The work counters are a snapshot of the latest component scan:
 # geometryCandidatesChecked is the total of the three tier counters
 # facingGeometryChecked, otherLegalGeometryChecked and failureGeometryChecked;
-# prefixCellsBuilt counts world tiles read to build the union prefix window,
+# prefixCellsBuilt counts world tiles read to build the per-member local prefix windows,
 # ringObjectsCreated counts Ring objects made while collecting candidates,
 # nestingTilesRead counts interior tiles read by the nesting check and
 # crossComponentScans counts ordinary scans started on other components by that
@@ -2581,6 +2581,7 @@ PROBE_BRIDGE_FIELDS = (
     "geometryCandidatesChecked", "prefixCellsBuilt",
     "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
     "facingGeometryChecked", "otherLegalGeometryChecked", "failureGeometryChecked",
+    "workspacePrefixCapacity",
 )
 PROBE_WORK_FIELDS = (
     "geometryCandidatesChecked", "prefixCellsBuilt",
@@ -2698,7 +2699,7 @@ def test_structure_probe_single_core_baseline(fx):
 
     expected_work = {
         "geometryCandidatesChecked": 4851,
-        "prefixCellsBuilt": 3481,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 2,
         "nestingTilesRead": 16,
         "crossComponentScans": 0,
@@ -2750,7 +2751,7 @@ def test_structure_probe_shared_band_two_cores(fx):
 
     totals = {
         "geometryCandidatesChecked": 9702,
-        "prefixCellsBuilt": 3835,
+        "prefixCellsBuilt": 5408,
         "ringObjectsCreated": 4,
         "nestingTilesRead": 32,
         "crossComponentScans": 0,
@@ -2785,7 +2786,7 @@ def test_structure_probe_same_space_conflict(fx):
 
     totals = {
         "geometryCandidatesChecked": 9702,
-        "prefixCellsBuilt": 3481,
+        "prefixCellsBuilt": 5408,
         "ringObjectsCreated": 4,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
@@ -2818,7 +2819,7 @@ def test_structure_probe_nested_factory(fx):
 
     outer_work = {
         "geometryCandidatesChecked": 4851,
-        "prefixCellsBuilt": 4489,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 2,
         "nestingTilesRead": 63,
         "crossComponentScans": 1,
@@ -2828,7 +2829,7 @@ def test_structure_probe_nested_factory(fx):
     }
     inner_work = {
         "geometryCandidatesChecked": 4851,
-        "prefixCellsBuilt": 3481,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 2,
         "nestingTilesRead": 16,
         "crossComponentScans": 0,
@@ -2864,7 +2865,7 @@ def test_structure_probe_broken_inner_outer_forms(fx):
 
     outer_work = {
         "geometryCandidatesChecked": 4851,
-        "prefixCellsBuilt": 4489,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 2,
         "nestingTilesRead": 144,
         "crossComponentScans": 1,
@@ -2874,7 +2875,7 @@ def test_structure_probe_broken_inner_outer_forms(fx):
     }
     inner_work = {
         "geometryCandidatesChecked": 123921,
-        "prefixCellsBuilt": 3481,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 0,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
@@ -2904,7 +2905,7 @@ def test_structure_probe_no_legal_ring_component(fx):
 
     expected_work = {
         "geometryCandidatesChecked": 123921,
-        "prefixCellsBuilt": 2809,
+        "prefixCellsBuilt": 2704,
         "ringObjectsCreated": 0,
         "nestingTilesRead": 0,
         "crossComponentScans": 0,
@@ -3226,6 +3227,8 @@ def test_structure_tiered_map_edge(fx):
     check("structure.tiered.edge.other", probe["otherLegalGeometryChecked"], 0)
     check("structure.tiered.edge.failure", probe["failureGeometryChecked"], 0)
     check("structure.tiered.edge.total", probe["geometryCandidatesChecked"], 861)
+    check("structure.tiered.edge.prefix-cells", probe["prefixCellsBuilt"], 27 * 30)
+    check("structure.tiered.edge.prefix-capacity", probe["workspacePrefixCapacity"], 28 * 31)
     reference = fx.structure_reference(anchor[0], anchor[1])
     production = fx.structure_production(anchor[0], anchor[1])
     check("structure.tiered.edge.reference-facing", reference["facingCount"], 1)
@@ -3259,3 +3262,85 @@ def test_structure_tiered_reference_is_read_only(fx):
     fx.structure_production(anchor[0], anchor[1])
     check("structure.tiered.readonly.counters-unchanged", structure_probe(fx, anchor), after)
     check("structure.tiered.readonly.state-unchanged", core_state(fx, anchor)["formed"], True)
+
+
+# ---------------------------------------------------------------------------
+# Per-member local prefix windows (task #69)
+#
+# One connected component can span much more than one candidate window. The
+# eight cores below are joined by a long L-shaped shell chain on a 256x256 map;
+# the old union prefix would read 247x173 world cells, while every member only
+# needs its own 52x52 window. The prefix work is therefore bounded by member
+# count times 2,704, and no idle core keeps a component-span-sized prefix array.
+# ---------------------------------------------------------------------------
+
+
+def _long_chain_anchors():
+    return [(x, 59) for x in (40, 65, 90, 115, 140, 165, 190, 215)]
+
+
+def place_long_chain(fx):
+    """Connects eight cores with one L-shaped chain spanning nearly the map."""
+    fx.reset(256, 256)
+    for x in range(20, 221):
+        fx.place(x, 60, SHELL)
+    for y in range(61, 181):
+        fx.place(220, y, SHELL)
+    anchors = _long_chain_anchors()
+    for anchor in anchors:
+        fx.place(anchor[0], anchor[1], CORE, rotation=EAST)
+    return anchors
+
+
+def test_structure_probe_long_chain_local_prefix_budget(fx):
+    """One long-chain component scan stays within eight 52x52 local prefix windows."""
+    anchors = place_long_chain(fx)
+    fx.tick(1)
+
+    for index, anchor in enumerate(anchors):
+        state = core_state(fx, anchor)
+        check(f"structure.local-prefix.chain.{index}.formed", state["formed"], False)
+        check(f"structure.local-prefix.chain.{index}.reason", state["failReason"], SIZE_OUT_OF_RANGE)
+        check(f"structure.local-prefix.chain.{index}.bounds", bounds(state), (20, 59, 201, 122))
+
+    probes = [structure_probe(fx, anchor) for anchor in anchors]
+    member_count = len(anchors)
+    local_window_cells = 52 * 52
+    local_prefix_capacity = 53 * 53
+    budget = member_count * local_window_cells
+
+    for index, probe in enumerate(probes):
+        check(f"structure.local-prefix.chain.{index}.scan-count", probe["scanCount"], 1)
+    check("structure.local-prefix.chain.component-scans",
+          sum(probe["componentScans"] for probe in probes), 1)
+    check("structure.local-prefix.chain.bfs-visits",
+          sum(probe["componentBfsVisits"] for probe in probes), 337)
+
+    totals = {
+        "geometryCandidatesChecked": member_count * (4851 + 19845 + 99225),
+        "prefixCellsBuilt": budget,
+        "ringObjectsCreated": 0,
+        "nestingTilesRead": 0,
+        "crossComponentScans": 0,
+        "facingGeometryChecked": member_count * 4851,
+        "otherLegalGeometryChecked": member_count * 19845,
+        "failureGeometryChecked": member_count * 99225,
+    }
+    _assert_split_leader("structure.local-prefix.chain", probes, totals)
+    leaders = [probe for probe in probes if probe["geometryCandidatesChecked"] > 0]
+    leader = leaders[0]
+    check("structure.local-prefix.chain.prefix-at-most",
+          leader["prefixCellsBuilt"] <= budget, True)
+    check("structure.local-prefix.chain.prefix-cells",
+          leader["prefixCellsBuilt"], member_count * local_window_cells)
+    check("structure.local-prefix.chain.workspace-max-capacity",
+          max(probe["workspacePrefixCapacity"] for probe in probes),
+          local_prefix_capacity)
+
+    for index, anchor in enumerate(anchors):
+        reference = fx.structure_reference(anchor[0], anchor[1])
+        production = fx.structure_production(anchor[0], anchor[1])
+        _assert_legal_candidate_fields(f"structure.local-prefix.chain.{index}.candidates",
+                                       production, reference)
+        _assert_failure_candidate_fields(f"structure.local-prefix.chain.{index}.failure",
+                                         production, reference)

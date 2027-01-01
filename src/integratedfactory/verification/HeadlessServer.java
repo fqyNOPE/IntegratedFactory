@@ -595,7 +595,7 @@ public class HeadlessServer implements ApplicationListener{
                 "geometryCandidatesChecked", "prefixCellsBuilt",
                 "ringObjectsCreated", "nestingTilesRead", "crossComponentScans",
                 "facingGeometryChecked", "otherLegalGeometryChecked",
-                "failureGeometryChecked"
+                "failureGeometryChecked", "workspacePrefixCapacity"
             };
             if(values == null || values.length != names.length){
                 throw new IllegalStateException("structure probe bridge returned an unexpected shape");

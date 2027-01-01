@@ -20,7 +20,8 @@ public final class StructureProbeBridge{
      * {@code geometryCandidatesChecked}, {@code prefixCellsBuilt},
      * {@code ringObjectsCreated}, {@code nestingTilesRead},
      * {@code crossComponentScans}, {@code facingGeometryChecked},
-     * {@code otherLegalGeometryChecked}, {@code failureGeometryChecked}.
+     * {@code otherLegalGeometryChecked}, {@code failureGeometryChecked},
+     * {@code workspacePrefixCapacity}.
      */
     public static int[] counters(Building build){
         if(!(build instanceof FactoryCore.FactoryCoreBuild core)){
@@ -38,7 +39,10 @@ public final class StructureProbeBridge{
             core.crossComponentScans,
             workspace == null ? 0 : workspace.facingGeometryChecked,
             workspace == null ? 0 : workspace.otherLegalGeometryChecked,
-            workspace == null ? 0 : workspace.failureGeometryChecked
+            workspace == null ? 0 : workspace.failureGeometryChecked,
+            //The prefix arrays are indexed as (window+1) on each axis, so their
+            //allocation is bounded by 53*53 for a full 52*52 local window.
+            workspace == null || workspace.nonFrame == null ? 0 : workspace.nonFrame.length
         };
     }
 
