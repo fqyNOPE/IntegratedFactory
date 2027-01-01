@@ -10,6 +10,8 @@ sourceSets.main.java.srcDirs = ["src"]
 // mod JAR: verification/run.py compiles them against the server JAR, whose headless backend
 // (arc.backend.headless) is not on the mod compile classpath, and runs them from a separate
 // classpath. Keeping them out of the JAR also stops the mod loader from loading a second copy.
+// The desktop test JAR still carries the client probe used by verification/run.py visual;
+// release builds below exclude both test packages at compile time.
 sourceSets.main.java.exclude("integratedfactory/verification/**")
 
 ext{
@@ -115,25 +117,78 @@ dependencies{
     }
 }
 
+// The release variant compiles only production sources. Keeping it separate lets the regular
+// desktop JAR retain the client probe while deploy ships no verification or probe classes.
+sourceSets{
+    release{
+        java{
+            srcDirs = ["src"]
+            exclude "integratedfactory/verification/**"
+            exclude "integratedfactory/clientprobe/**"
+        }
+    }
+}
+
+configurations{
+    releaseCompileOnly.extendsFrom compileOnly
+}
+
+def androidPlatformJar = {
+    if(!sdkRoot || !new File(sdkRoot).isDirectory())
+        throw new GradleException("No valid Android SDK found. Ensure ANDROID_HOME or ANDROID_SDK_ROOT points to your Android SDK directory.")
+
+    def platformsDir = new File(sdkRoot, "platforms")
+    def platformRoot = platformsDir.isDirectory() ? platformsDir.listFiles().sort{ it.name }.reverse().find{ new File(it, "android.jar").isFile() } : null
+    if(platformRoot == null) throw new GradleException("No android.jar found. Install an Android platform in ${platformsDir}.")
+
+    return new File(platformRoot, "android.jar")
+}
+
+def androidBuildTools = {
+    def toolsDir = new File(sdkRoot, "build-tools")
+    def tools = toolsDir.isDirectory() ? toolsDir.listFiles().sort{ it.name }.reverse().find{ new File(it, "lib/d8.jar").isFile() } : null
+    if(tools == null) throw new GradleException("No Android build-tools with lib/d8.jar found under ${toolsDir}.")
+
+    return tools
+}
+
+def dexJar = { String desktopJarName, String androidJarName ->
+    def platformJar = androidPlatformJar()
+    def d8Jar = new File(androidBuildTools(), "lib/d8.jar")
+    def libsDir = layout.buildDirectory.dir("libs").get().asFile
+    def desktopJar = new File(libsDir, desktopJarName)
+    def androidJar = new File(libsDir, androidJarName)
+    if(!desktopJar.isFile()) throw new GradleException("Missing desktop JAR for dexing: ${desktopJar}")
+    if(androidJar.exists() && !androidJar.delete()) throw new GradleException("Cannot replace ${androidJar}")
+
+    // Run D8 through Java with an argument list rather than a shell string so classpaths
+    // containing spaces (the default workspace path) are passed intact.
+    def classpathFiles = (configurations.compileClasspath.files + configurations.runtimeClasspath.files + [platformJar]).unique()
+    def args = ["-Xmx1024m", "-cp", d8Jar.absolutePath, "com.android.tools.r8.D8"]
+    classpathFiles.each{ file -> args.addAll(["--classpath", file.absolutePath]) }
+    args.addAll(["--min-api", "21", "--output", androidJar.absolutePath, desktopJar.absolutePath])
+
+    def javaExecutable = new File(System.getProperty("java.home"), isWindows ? "bin/java.exe" : "bin/java")
+    def process = new ProcessBuilder([javaExecutable.absolutePath] + args)
+            .directory(libsDir)
+            .redirectErrorStream(true)
+            .start()
+    def output = process.inputStream.getText("UTF-8")
+    def exitCode = process.waitFor()
+    if(output){
+        logger.lifecycle(output.trim())
+    }
+    if(exitCode != 0 || !androidJar.isFile()){
+        throw new GradleException("d8 failed to dex ${desktopJarName} (exit code ${exitCode}).")
+    }
+}
+
 tasks.register('jarAndroid'){
     dependsOn "jar"
     def projectName = project.name
 
     doLast{
-        if(!sdkRoot || !new File(sdkRoot).exists()) throw new GradleException("No valid Android SDK found. Ensure that ANDROID_HOME is set to your Android SDK directory.")
-
-        def platformRoot = new File("$sdkRoot/platforms/").listFiles().sort().reverse().find{ f -> new File(f, "android.jar").exists() }
-
-        if(!platformRoot) throw new GradleException("No android.jar found. Ensure that you have an Android platform installed.")
-
-        //collect dependencies needed for desugaring
-        def dependencies = (configurations.compileClasspath.asList() + configurations.runtimeClasspath.asList() + [new File(platformRoot, "android.jar")]).collect{ "--classpath $it.path" }.join(" ")
-
-        def d8 = isWindows ? "d8.bat" : "d8"
-
-        //dex and desugar files - this requires d8 in your PATH
-        "$d8 $dependencies --min-api 21 --output ${projectName}Android.jar ${projectName}Desktop.jar"
-                .execute(null, new File("build/libs")).waitForProcessOutput(System.out, System.err)
+        dexJar("${projectName}Desktop.jar", "${projectName}Android.jar")
     }
 }
 
@@ -153,17 +208,44 @@ jar{
     }
 }
 
+tasks.register('releaseDesktopJar', Jar){
+    def projectName = project.name
+    dependsOn "releaseClasses"
+    archiveFileName = "${projectName}ReleaseDesktop.jar"
+
+    from sourceSets.release.output
+    exclude "integratedfactory/clientprobe/**"
+    exclude "integratedfactory/verification/**"
+
+    from(projectDir){
+        include "mod.hjson"
+    }
+
+    from("assets/"){
+        include "**"
+    }
+}
+
+tasks.register('releaseAndroidJar'){
+    def projectName = project.name
+    dependsOn "releaseDesktopJar"
+
+    doLast{
+        dexJar("${projectName}ReleaseDesktop.jar", "${projectName}ReleaseAndroid.jar")
+    }
+}
+
 tasks.register('deploy', Jar){
     def projectName = project.name
-    dependsOn jarAndroid
-    dependsOn jar
+    dependsOn 'releaseAndroidJar'
     archiveFileName = "${projectName}.jar"
 
-    from{ [zipTree("build/libs/${projectName}Desktop.jar"), zipTree("build/libs/${projectName}Android.jar")] }
+    from{ [zipTree("build/libs/${projectName}ReleaseDesktop.jar"), zipTree("build/libs/${projectName}ReleaseAndroid.jar")] }
 
     doLast{
         delete{
-            delete "build/libs/${projectName}Android.jar"
+            delete "build/libs/${projectName}ReleaseDesktop.jar"
+            delete "build/libs/${projectName}ReleaseAndroid.jar"
         }
     }
 }

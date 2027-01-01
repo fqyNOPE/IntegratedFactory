@@ -8,6 +8,7 @@
 
 - JDK 17
 - 首次构建需要能访问 Mindustry 的 `dependencies.jar`；离线时可用本地 JAR 覆盖
+- Android 发行版构建需要 Android SDK：设置 `ANDROID_HOME` 或 `ANDROID_SDK_ROOT`，并安装任一 Android Platform 与带 `lib/d8.jar` 的 Build-Tools
 
 ## 构建
 
@@ -15,7 +16,15 @@
 .\gradlew.bat jar
 ```
 
-产物在 `build/libs/IntegratedFactoryDesktop.jar`。这个版本只用于桌面端测试；要生成 Android 可用的 JAR，需要 Android SDK 并运行 `.\gradlew.bat deploy`。
+产物在 `build/libs/IntegratedFactoryDesktop.jar`。这个版本保留视觉探针，供 `python verification/run.py visual` 使用，不用于发布。
+
+发行版（桌面端与 Android 通用，不包含 `integratedfactory.clientprobe`、`integratedfactory.verification` 等测试代码）：
+
+```powershell
+.\gradlew.bat clean deploy
+```
+
+产物在 `build/libs/IntegratedFactory.jar`，内含生产类、Android `classes.dex`、`mod.hjson` 与全部资源。D8 的 classpath 会从 SDK 的 Build-Tools 读取，不依赖 PATH 中的 `d8`。
 
 本机 `.mindustry-init/config.properties` 已指向资源池时，构建默认读取其中与 `mindustryVersion` 匹配的 `dependencies.jar`；也可以用 `-PmindustryDependency` 显式覆盖：
 

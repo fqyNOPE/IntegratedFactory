@@ -1,7 +1,6 @@
 package integratedfactory;
 
 import arc.util.Log;
-import integratedfactory.clientprobe.VisualProbe;
 import integratedfactory.content.Blocks;
 import integratedfactory.world.blocks.integrated.StructureInvalidation;
 import mindustry.mod.Mod;
@@ -21,8 +20,24 @@ public class IntegratedFactory extends Mod{
     @Override
     public void init(){
         StructureInvalidation.install();
-        //no-op unless -Dmod.probe.scenario is set, so a normal game and the
-        //headless harness never start the client probe
-        VisualProbe.install();
+        installClientProbe();
+    }
+
+    /**
+     * Loads the test-only visual probe reflectively so release JARs can omit it.
+     * The lookup is skipped unless a probe scenario was explicitly requested.
+     */
+    private static void installClientProbe(){
+        if(System.getProperty("mod.probe.scenario") == null) return;
+
+        try{
+            Class.forName("integratedfactory.clientprobe.VisualProbe")
+                    .getMethod("install")
+                    .invoke(null);
+        }catch(ClassNotFoundException error){
+            Log.info("Skipping client probe: not bundled in this build.");
+        }catch(ReflectiveOperationException error){
+            throw new RuntimeException("Failed to install the client probe.", error);
+        }
     }
 }
