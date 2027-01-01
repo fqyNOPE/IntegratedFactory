@@ -1,6 +1,6 @@
 """Structure formation, invalidation, orientation, nesting and core-limit checks.
 
-A core forms when it sits wholly in the two-tile frame of a closed 6..26 shell rectangle and its arrow side points into the interior. Run with:
+A core forms when it sits wholly in the two-tile frame of a closed 6..16 shell rectangle and its arrow side points into the interior. Run with:
 
     python verification/run.py structure"""
 
@@ -127,7 +127,7 @@ def test_removed_frame_cell_fails(fx):
     check("structure.removed-cell.bounds", bounds(state), (4, 4, 8, 8))
 
 def test_size_out_of_range(fx):
-    """The inclusive bounds are 6x6..26x26; 5x5 and 27x27 do not form."""
+    """The inclusive bounds are 6x6..16x16; 5x5 and 17x17 do not form."""
     fx.reset(48, 48)
     place_frame(fx, 4, 4, 5, 5)
     small = (4, 7)
@@ -139,14 +139,14 @@ def test_size_out_of_range(fx):
     check("structure.below-min.bounds", bounds(state), (4, 4, 5, 5))
 
     fx.reset(48, 48)
-    place_frame(fx, 20, 4, 27, 27)
+    place_frame(fx, 20, 4, 17, 17)
     large = (20, 11)
     fx.place(large[0], large[1], CORE)
     fx.tick(1)
     state = core_state(fx, large)
     check("structure.above-max.formed", state["formed"], False)
     check("structure.above-max.reason", state["failReason"], SIZE_OUT_OF_RANGE)
-    check("structure.above-max.bounds", bounds(state), (20, 4, 27, 27))
+    check("structure.above-max.bounds", bounds(state), (20, 4, 17, 17))
 
     fx.reset(96, 96)
     place_frame(fx, 30, 30, 6, 6)
@@ -159,14 +159,14 @@ def test_size_out_of_range(fx):
     check("structure.min-size.bounds", bounds(state), (30, 30, 6, 6))
 
     fx.reset(96, 96)
-    place_frame(fx, 30, 30, 26, 26)
+    place_frame(fx, 30, 30, 16, 16)
     maximum = (30, 32)
     fx.place(maximum[0], maximum[1], CORE)
     fx.tick(1)
     state = core_state(fx, maximum)
     check("structure.max-size.formed", state["formed"], True)
     check("structure.max-size.reason", state["failReason"], NONE)
-    check("structure.max-size.bounds", bounds(state), (30, 30, 26, 26))
+    check("structure.max-size.bounds", bounds(state), (30, 30, 16, 16))
 
 def test_core_off_the_band(fx):
     """A core in the interior, or straddling the band, is not in the frame."""
@@ -309,9 +309,9 @@ def test_multiple_cores_in_one_rectangle(fx):
     check("structure.multi-core.recovered-bounds", bounds(state), (4, 4, 10, 10))
 
 def test_invalidation_formed_read_box(fx):
-    """A formed core scans for +-26 changes, never for +-27 or remote ones."""
+    """A formed core scans for +-16 changes, never for +-17 or remote ones."""
     fx.reset(96, 96)
-    # 16x16 frame x32..47, y32..47; core anchor (36,32) -> box x10..62, y6..58 (all on-map)
+    # 16x16 frame x32..47, y32..47; core anchor (36,32) -> box x20..52, y16..48 (all on-map)
     place_frame(fx, 32, 32, 16, 16)
     anchor = (36, 32)
     # the anchor sits in the bottom band; its arrow must point north into the interior
@@ -345,12 +345,12 @@ def test_invalidation_formed_read_box(fx):
     check("structure.invalidation.remote.remove.no-scan", state["scanCount"], before["scanCount"])
     check("structure.invalidation.remote.remove.last-change", state["lastChange"], before["lastChange"])
 
-    # Inclusive +-26 boundary: a relevant frame-part change on all four sides
+    # Inclusive +-16 boundary: a relevant frame-part change on all four sides
     # and at all four corners hits exactly once. An isolated shell cannot form
     # a replacement rectangle, so the original formed state must stay intact.
     hits = (
-        (62, 32), (36, 58), (10, 32), (36, 6),
-        (62, 58), (10, 6), (62, 6), (10, 58),
+        (52, 32), (36, 48), (20, 32), (36, 16),
+        (52, 48), (20, 16), (52, 16), (20, 48),
     )
     for x, y in hits:
         before = scan_count(fx, anchor)
@@ -367,8 +367,8 @@ def test_invalidation_formed_read_box(fx):
 
     # One tile past the boundary on every side and at the corners: no scan.
     misses = (
-        (63, 32), (36, 59), (9, 32), (36, 5),
-        (63, 58), (62, 59), (9, 6), (10, 5),
+        (53, 32), (36, 49), (19, 32), (36, 15),
+        (53, 48), (52, 49), (19, 16), (20, 15),
     )
     for x, y in misses:
         before = core_probe(fx, anchor)
@@ -384,15 +384,15 @@ def test_invalidation_formed_read_box(fx):
 
     # Several changes in one tick merge into one scan, even when a remote change is mixed in.
     before = scan_count(fx, anchor)
-    fx.place(62, 32, SHELL)
-    fx.place(36, 58, SHELL)
+    fx.place(52, 32, SHELL)
+    fx.place(36, 48, SHELL)
     fx.place(70, 70, SHELL)
     fx.tick(1)
     check("structure.invalidation.multi-change.place", scan_count(fx, anchor) - before, 1)
     check("structure.invalidation.multi-change.still-formed", core_probe(fx, anchor)["formed"], True)
     before = scan_count(fx, anchor)
-    fx.remove(62, 32)
-    fx.remove(36, 58)
+    fx.remove(52, 32)
+    fx.remove(36, 48)
     fx.remove(70, 70)
     fx.tick(1)
     check("structure.invalidation.multi-change.remove", scan_count(fx, anchor) - before, 1)

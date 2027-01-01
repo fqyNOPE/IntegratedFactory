@@ -15,7 +15,7 @@ import static mindustry.Vars.*;
  * Scans the integrated-factory structure a core belongs to and decides whether
  * it is formed.
  *
- * <p>A structural ring is a 6..26 tile rectangle whose two-tile-thick band
+ * <p>A structural ring is a 6..16 tile rectangle whose two-tile-thick band
  * consists only of shells, ports or cores and whose interior contains no shell
  * of either size. The ring is legal for a core only when the core's whole 2x2
  * footprint lies in that band. Several rings may share band cells, and several
@@ -50,7 +50,7 @@ import static mindustry.Vars.*;
  */
 public class FactoryStructure{
     /** Inclusive bounds of the structure's outer edge, in tiles. */
-    public static final int minSize = 6, maxSize = 26;
+    public static final int minSize = 6, maxSize = 16;
     /** Thickness of the shell band, in tiles. */
     public static final int thickness = 2;
 
@@ -766,7 +766,7 @@ public class FactoryStructure{
     }
 
     /**
-     * Evaluates every 6..26 rectangle that fully contains {@code core} against
+     * Evaluates every 6..16 rectangle that fully contains {@code core} against
      * the prefix tables to find the best failure when no legal ring exists.
      */
     private static void evaluateContainingCandidates(Building core, Workspace workspace, CandidateFacts out,

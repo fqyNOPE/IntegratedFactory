@@ -93,7 +93,7 @@ public final class VisualProbe{
     private static final int MAP_WIDTH = 72, MAP_HEIGHT = 40;
     /** Mindustry four-way rotation values used by the scene. */
     private static final int NORTH = 1;
-    /** Outer size of each structure; the spec allows 6..26 tiles. */
+    /** Outer size of each structure; the spec allows 6..16 tiles. */
     private static final int STRUCTURE_SIZE = 14;
     /** Lower-left tile of each structure, left to right. */
     private static final int[][] ORIGINS = {{2, 2}, {18, 2}, {34, 2}};
