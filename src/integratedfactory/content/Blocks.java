@@ -2,6 +2,7 @@ package integratedfactory.content;
 
 import integratedfactory.world.blocks.integrated.*;
 import mindustry.content.Items;
+import mindustry.content.Planets;
 import mindustry.type.Category;
 import mindustry.world.Block;
 
@@ -56,5 +57,14 @@ public class Blocks{
             health = 200;
             alwaysUnlocked = true;
         }};
+
+        //Visibility is normally inferred from requirements; pin both planets so
+        //the build menu does not lose either one when a cost changes.
+        Block[] blocks = {integratedShell, integratedShellLarge, factoryCore,
+            itemInputPort, itemOutputPort, liquidInputPort, liquidOutputPort};
+        for(Block block : blocks){
+            block.shownPlanets.add(Planets.serpulo);
+            block.shownPlanets.add(Planets.erekir);
+        }
     }
 }

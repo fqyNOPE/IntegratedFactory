@@ -16,9 +16,11 @@ import mindustry.gen.*;
 import mindustry.io.*;
 import mindustry.mod.*;
 import mindustry.net.*;
+import mindustry.type.*;
 import mindustry.ui.*;
 import mindustry.world.*;
 import mindustry.world.blocks.ConstructBlock;
+import mindustry.world.meta.*;
 
 import java.io.*;
 import java.lang.reflect.*;
@@ -760,12 +762,33 @@ public class HeadlessServer implements ApplicationListener{
         response.put("found", found != null);
         if(found != null){
             response.put("resolved", found.name);
+            if(found instanceof UnlockableContent content){
+                Jval shownPlanets = Jval.newArray();
+                for(Planet planet : content.shownPlanets){
+                    shownPlanets.add(planet.name);
+                }
+                response.put("shownPlanets", shownPlanets);
+                response.put("onSerpulo", content.isOnPlanet(Planets.serpulo));
+                response.put("onErekir", content.isOnPlanet(Planets.erekir));
+            }
             if(found instanceof Block block){
                 response.put("rotate", block.rotate);
                 response.put("rotateDraw", block.rotateDraw);
                 response.put("rotateDrawEditor", block.rotateDrawEditor);
                 response.put("drawArrow", block.drawArrow);
                 response.put("quickRotate", block.quickRotate);
+                response.put("buildVisibility", block.buildVisibility == BuildVisibility.shown ? "shown" : "other");
+                response.put("alwaysUnlocked", block.alwaysUnlocked);
+                Jval requirements = Jval.newArray();
+                for(ItemStack stack : block.requirements){
+                    Jval requirement = Jval.newObject();
+                    requirement.put("item", stack.item.name);
+                    requirement.put("amount", stack.amount);
+                    requirement.put("onSerpulo", stack.item.isOnPlanet(Planets.serpulo));
+                    requirement.put("onErekir", stack.item.isOnPlanet(Planets.erekir));
+                    requirements.add(requirement);
+                }
+                response.put("requirements", requirements);
             }
         }
         return response;

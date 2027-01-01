@@ -58,3 +58,22 @@ def test_core_direction_indicators_match_vanilla(fx):
 
     for field in ("rotate", "rotateDraw", "rotateDrawEditor", "drawArrow", "quickRotate"):
         check(f"registration.core-direction-{field}", core.get(field), vanilla.get(field))
+
+
+def test_buildable_on_both_planets(fx):
+    """Every block is unlocked and shown on Serpulo and Erekir with available items."""
+    for short, runtime in BLOCKS.items():
+        block = fx.content(runtime)
+        check(f"registration.planets-{short}-shown-serpulo", "serpulo" in block.get("shownPlanets", []), True)
+        check(f"registration.planets-{short}-shown-erekir", "erekir" in block.get("shownPlanets", []), True)
+        check(f"registration.planets-{short}-on-serpulo", block.get("onSerpulo"), True)
+        check(f"registration.planets-{short}-on-erekir", block.get("onErekir"), True)
+        check(f"registration.planets-{short}-visibility", block.get("buildVisibility"), "shown")
+        check(f"registration.planets-{short}-unlocked", block.get("alwaysUnlocked"), True)
+
+        requirements = block.get("requirements", [])
+        check(f"registration.planets-{short}-has-requirements", len(requirements) > 0, True)
+        for requirement in requirements:
+            item = requirement["item"]
+            check(f"registration.planets-{short}-{item}-on-serpulo", requirement.get("onSerpulo"), True)
+            check(f"registration.planets-{short}-{item}-on-erekir", requirement.get("onErekir"), True)
