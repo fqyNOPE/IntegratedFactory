@@ -71,6 +71,8 @@ Case-facing API (all coordinates are tile coordinates):
     its candidate fields, including the Ring objects it actually created.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
+``tech_tree()``
+    Return every tech node with its content, direct parent, root and costs.
 ``save(name="verification")`` / ``load(name="verification")``
     Write the current world with the game's own save writer, then reload it and
     start play again, so a case can compare state across a real save round trip.
@@ -462,6 +464,10 @@ class Fixture:
     def content(self, name, kind="block"):
         """Resolves a content name; ``{"found": False}`` when nothing has that name."""
         return self.request("content", name=name, kind=kind)
+
+    def tech_tree(self):
+        """Returns every tech node with its content, direct parent, root and costs."""
+        return self.request("techTree")["nodes"]
 
     def boost(self, x, y, intensity=2.0, duration=60.0):
         """Calls the game's real ``Building.applyBoost`` on the building at (x, y)."""

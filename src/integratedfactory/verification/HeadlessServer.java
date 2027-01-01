@@ -186,6 +186,9 @@ public class HeadlessServer implements ApplicationListener{
             case "content" -> {
                 return lookupContent(request);
             }
+            case "techTree" -> {
+                return techTree();
+            }
             case "reset" -> {
                 return reset(request);
             }
@@ -779,6 +782,14 @@ public class HeadlessServer implements ApplicationListener{
                 response.put("quickRotate", block.quickRotate);
                 response.put("buildVisibility", block.buildVisibility == BuildVisibility.shown ? "shown" : "other");
                 response.put("alwaysUnlocked", block.alwaysUnlocked);
+                response.put("researchCost", block.researchCost == null ? Jval.NULL : itemStacks(block.researchCost));
+                response.put("researchCostMultiplier", block.researchCostMultiplier);
+                Jval researchCostMultipliers = Jval.newObject();
+                for(Item item : block.researchCostMultipliers.keys()){
+                    researchCostMultipliers.put(item.name, block.researchCostMultipliers.get(item, 1f));
+                }
+                response.put("researchCostMultipliers", researchCostMultipliers);
+                response.put("researchRequirements", itemStacks(block.researchRequirements()));
                 Jval requirements = Jval.newArray();
                 for(ItemStack stack : block.requirements){
                     Jval requirement = Jval.newObject();
@@ -791,6 +802,46 @@ public class HeadlessServer implements ApplicationListener{
                 response.put("requirements", requirements);
             }
         }
+        return response;
+    }
+
+    static Jval itemStacks(ItemStack[] stacks){
+        Jval out = Jval.newArray();
+        for(ItemStack stack : stacks){
+            Jval entry = Jval.newObject();
+            entry.put("item", stack.item.name);
+            entry.put("amount", stack.amount);
+            out.add(entry);
+        }
+        return out;
+    }
+
+    /** Snapshots every tech node so cases can assert parent links and effective costs. */
+    static Jval techTree(){
+        Jval nodes = Jval.newArray();
+        for(TechTree.TechNode node : TechTree.all){
+            Jval entry = Jval.newObject();
+            entry.put("content", node.content.name);
+            if(node.parent == null) entry.put("parent", Jval.NULL);
+            else entry.put("parent", node.parent.content.name);
+            if(node.rootNode == null) entry.put("root", Jval.NULL);
+            else entry.put("root", node.rootNode.content.name);
+            if(node.rootNode == null || node.rootNode.name == null) entry.put("rootName", Jval.NULL);
+            else entry.put("rootName", node.rootNode.name);
+            if(node.planet == null) entry.put("planet", Jval.NULL);
+            else entry.put("planet", node.planet.name);
+            Jval researchCostMultipliers = Jval.newObject();
+            if(node.researchCostMultipliers != null){
+                for(Item item : node.researchCostMultipliers.keys()){
+                    researchCostMultipliers.put(item.name, node.researchCostMultipliers.get(item, 1f));
+                }
+            }
+            entry.put("researchCostMultipliers", researchCostMultipliers);
+            entry.put("requirements", itemStacks(node.requirements));
+            nodes.add(entry);
+        }
+        Jval response = Jval.newObject();
+        response.put("nodes", nodes);
         return response;
     }
 

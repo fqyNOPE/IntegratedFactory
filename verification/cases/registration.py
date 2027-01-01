@@ -12,8 +12,9 @@ Each ``check`` line names one lookup or one log assertion.
 """
 
 import re
+import struct
 
-from verification.lib.checks import check, check_false
+from verification.lib.checks import check, check_false, check_none, check_true
 
 PREFIX = "integrated-factory-"
 
@@ -61,7 +62,7 @@ def test_core_direction_indicators_match_vanilla(fx):
 
 
 def test_buildable_on_both_planets(fx):
-    """Every block is unlocked and shown on Serpulo and Erekir with available items."""
+    """Every block is shown on Serpulo and Erekir, locked for research, with available items."""
     for short, runtime in BLOCKS.items():
         block = fx.content(runtime)
         check(f"registration.planets-{short}-shown-serpulo", "serpulo" in block.get("shownPlanets", []), True)
@@ -69,7 +70,7 @@ def test_buildable_on_both_planets(fx):
         check(f"registration.planets-{short}-on-serpulo", block.get("onSerpulo"), True)
         check(f"registration.planets-{short}-on-erekir", block.get("onErekir"), True)
         check(f"registration.planets-{short}-visibility", block.get("buildVisibility"), "shown")
-        check(f"registration.planets-{short}-unlocked", block.get("alwaysUnlocked"), True)
+        check(f"registration.planets-{short}-locked-by-default", block.get("alwaysUnlocked"), False)
 
         requirements = block.get("requirements", [])
         check(f"registration.planets-{short}-has-requirements", len(requirements) > 0, True)
@@ -77,3 +78,74 @@ def test_buildable_on_both_planets(fx):
             item = requirement["item"]
             check(f"registration.planets-{short}-{item}-on-serpulo", requirement.get("onSerpulo"), True)
             check(f"registration.planets-{short}-{item}-on-erekir", requirement.get("onErekir"), True)
+
+
+def test_tech_tree_structure(fx):
+    """Factory core hangs off each planet's starting core; the others hang off factory core."""
+    nodes = fx.tech_tree()
+    mod_nodes = [node for node in nodes if node["content"] in BLOCKS.values()]
+    roots = {"serpulo": "core-shard", "erekir": "core-bastion"}
+
+    for planet, vanilla_root in roots.items():
+        tree_nodes = [node for node in mod_nodes if node["rootName"] == planet]
+        check(f"registration.techtree-{planet}-node-count", len(tree_nodes), len(BLOCKS))
+        check(
+            f"registration.techtree-{planet}-block-set",
+            sorted(node["content"] for node in tree_nodes),
+            sorted(BLOCKS.values()),
+        )
+
+        core_nodes = [node for node in tree_nodes if node["content"] == PREFIX + "factory-core"]
+        check(f"registration.techtree-{planet}-factory-core-count", len(core_nodes), 1)
+        core = core_nodes[0]
+        check(f"registration.techtree-{planet}-factory-core-parent", core["parent"], vanilla_root)
+        check(f"registration.techtree-{planet}-factory-core-root", core["root"], vanilla_root)
+
+        for short, runtime in BLOCKS.items():
+            if runtime == PREFIX + "factory-core":
+                continue
+            children = [node for node in tree_nodes if node["content"] == runtime]
+            check(f"registration.techtree-{planet}-{short}-count", len(children), 1)
+            child = children[0]
+            check(f"registration.techtree-{planet}-{short}-parent", child["parent"], PREFIX + "factory-core")
+            check(f"registration.techtree-{planet}-{short}-root", child["root"], vanilla_root)
+
+
+def _java_scaled_amount(amount, multiplier):
+    """Matches TechNode's float multiplication followed by truncation to int."""
+    scaled = struct.unpack("<f", struct.pack("<f", amount * multiplier))[0]
+    return int(scaled)
+
+
+def _pairs(stacks):
+    return [(stack["item"], stack["amount"]) for stack in stacks]
+
+
+def test_default_research_costs(fx):
+    """All blocks omit explicit research costs and each planet's nodes use its default formula."""
+    nodes = fx.tech_tree()
+    mod_nodes = [node for node in nodes if node["content"] in BLOCKS.values()]
+    erekir_root = next(
+        node for node in nodes
+        if node["content"] == "core-bastion" and node["parent"] is None and node["root"] is None
+    )
+    erekir_multipliers = erekir_root.get("researchCostMultipliers", {})
+    check_true("registration.research-erekir-default-multipliers-present", len(erekir_multipliers) > 0)
+
+    for short, runtime in BLOCKS.items():
+        block = fx.content(runtime)
+        check_none(f"registration.research-{short}-explicit-cost", block.get("researchCost"))
+        check(f"registration.research-{short}-multiplier", block.get("researchCostMultiplier"), 1.0)
+        check(f"registration.research-{short}-per-item-multipliers", block.get("researchCostMultipliers"), {})
+
+        for planet in ("serpulo", "erekir"):
+            planet_nodes = [node for node in mod_nodes if node["content"] == runtime and node["rootName"] == planet]
+            check(f"registration.research-{planet}-{short}-node-count", len(planet_nodes), 1)
+            expected = _pairs(block.get("researchRequirements", []))
+            check_true(f"registration.research-{planet}-{short}-nonempty", len(expected) > 0)
+            if planet == "erekir":
+                expected = [
+                    (item, _java_scaled_amount(amount, erekir_multipliers.get(item, 1.0)))
+                    for item, amount in expected
+                ]
+            check(f"registration.research-{planet}-{short}-cost", _pairs(planet_nodes[0]["requirements"]), expected)
