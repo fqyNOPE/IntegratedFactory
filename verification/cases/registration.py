@@ -12,13 +12,13 @@ Each ``check`` line names one lookup or one log assertion.
 """
 
 import re
+
 import struct
 
 from verification.lib.checks import check, check_false, check_none, check_true
 
 PREFIX = "integrated-factory-"
 
-# source short name -> runtime name the engine assigns after loading the mod
 BLOCKS = {
     "integrated-shell": PREFIX + "integrated-shell",
     "integrated-shell-large": PREFIX + "integrated-shell-large",
@@ -29,9 +29,7 @@ BLOCKS = {
     "liquid-output-port": PREFIX + "liquid-output-port",
 }
 
-# lines the loader prints when content failed; an empty list is the expected value
 ERROR_PATTERN = re.compile(r"\[E\]|content error|exception|failed to load", re.IGNORECASE)
-
 
 def test_registration(fx):
     """Asserts prefixed names resolve, short names do not, and the log is clean."""
@@ -50,7 +48,6 @@ def test_registration(fx):
     errors = [line for line in fx.log_lines() if ERROR_PATTERN.search(line)]
     check("registration.log-errors", errors, [])
 
-
 def test_core_direction_indicators_match_vanilla(fx):
     """The core uses the same rotation and arrow presentation as vanilla conveyors."""
     core = fx.content(PREFIX + "factory-core")
@@ -59,7 +56,6 @@ def test_core_direction_indicators_match_vanilla(fx):
 
     for field in ("rotate", "rotateDraw", "rotateDrawEditor", "drawArrow", "quickRotate"):
         check(f"registration.core-direction-{field}", core.get(field), vanilla.get(field))
-
 
 def test_buildable_on_both_planets(fx):
     """Every block is shown on Serpulo and Erekir, locked for research, with available items."""
@@ -78,7 +74,6 @@ def test_buildable_on_both_planets(fx):
             item = requirement["item"]
             check(f"registration.planets-{short}-{item}-on-serpulo", requirement.get("onSerpulo"), True)
             check(f"registration.planets-{short}-{item}-on-erekir", requirement.get("onErekir"), True)
-
 
 def test_tech_tree_structure(fx):
     """Factory core hangs off each planet's starting core; the others hang off factory core."""
@@ -110,16 +105,13 @@ def test_tech_tree_structure(fx):
             check(f"registration.techtree-{planet}-{short}-parent", child["parent"], PREFIX + "factory-core")
             check(f"registration.techtree-{planet}-{short}-root", child["root"], vanilla_root)
 
-
 def _java_scaled_amount(amount, multiplier):
     """Matches TechNode's float multiplication followed by truncation to int."""
     scaled = struct.unpack("<f", struct.pack("<f", amount * multiplier))[0]
     return int(scaled)
 
-
 def _pairs(stacks):
     return [(stack["item"], stack["amount"]) for stack in stacks]
-
 
 def test_default_research_costs(fx):
     """All blocks omit explicit research costs and each planet's nodes use its default formula."""

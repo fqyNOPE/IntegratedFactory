@@ -115,27 +115,6 @@ public class FactoryCore extends Block{
         public int lastChange = -2;
         /** Runtime probe counter of actual {@link #scanStructure()} calls; never saved or synced. */
         public transient int scanCount;
-        /**
-         * Runtime probe counter of shared component evaluations led by this
-         * core: one connected-component BFS/topology pass plus the batch that
-         * produces every member's Result. Other members refreshed from that
-         * batch increment only {@link #scanCount}, not this counter. Never
-         * saved, synced or read by game logic.
-         */
-        public transient int componentScans;
-        /** Runtime probe counter of frame-part tiles visited by this core's shared component BFSes; runtime only. */
-        public transient int componentBfsVisits;
-        /**
-         * Runtime-only snapshot of the latest component scan's work, published
-         * once when that scan ends. The core that led the shared component
-         * scan carries the totals; other members of the same component carry
-         * zero. These are never saved, synced or read by game logic.
-         */
-        public transient int geometryCandidatesChecked;
-        public transient int prefixCellsBuilt;
-        public transient int ringObjectsCreated;
-        public transient int nestingTilesRead;
-        public transient int crossComponentScans;
         /** Tracker revision of the last scan or box check; separate from {@link #lastChange}, which only advances on a scan. */
         private transient long seenRevision = -1;
         /** World-load epoch last observed by this core. */

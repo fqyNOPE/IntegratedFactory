@@ -53,22 +53,6 @@ Case-facing API (all coordinates are tile coordinates):
 ``rotate(x, y, rotation)``
     Change the live rotation of an existing building in place, without removing
     or re-placing any block; returns the block and the rotation before/after.
-``decide_structure(candidates)``
-    Run the production candidate-ownership decision on synthetic candidate
-    inputs (no world construction); each candidate has ``legalCount``,
-    ``preferredLegal`` and a list of facing rings ``[x, y, width, height]``.
-``structure_probe(x, y)``
-    Read the runtime-only structure counters of the core at ``(x, y)`` through
-    the mod's read-only probe bridge; changes no game state.
-``structure_reference(x, y)``
-    Run the complete pre-tier candidate evaluation read-only through the test
-    bridge and return its candidate fields; changes no game state or counters.
-``structure_production(x, y)``
-    Run the production tiered candidate evaluation read-only through the test
-    bridge and return its candidate fields; changes no game state or counters.
-``collect_candidates(entries)``
-    Feed synthetic candidate rows through the production collector and return
-    its candidate fields, including the Ring objects it actually created.
 ``content(name, kind="block")``
     Resolve a content name without raising; returns ``{"found": bool, ...}``.
 ``tech_tree()``
@@ -476,26 +460,6 @@ class Fixture:
     def rotate(self, x, y, rotation):
         """Changes the live rotation of an existing building in place."""
         return self.request("rotate", x=x, y=y, rotation=rotation)
-
-    def decide_structure(self, candidates):
-        """Runs the production ownership decision on synthetic candidates."""
-        return self.request("decideStructure", candidates=candidates)["results"]
-
-    def structure_probe(self, x, y):
-        """Reads the runtime-only structure counters through the read-only bridge."""
-        return self.request("structureProbe", x=x, y=y)["counters"]
-
-    def structure_reference(self, x, y):
-        """Runs the read-only complete candidate reference path through the bridge."""
-        return self.request("structureReference", x=x, y=y)["candidate"]
-
-    def structure_production(self, x, y):
-        """Runs the read-only production tiered candidate evaluation through the bridge."""
-        return self.request("structureProduction", x=x, y=y)["candidate"]
-
-    def collect_candidates(self, entries):
-        """Runs the production candidate collector on synthetic candidate rows."""
-        return self.request("collectCandidates", candidates=entries)["candidate"]
 
     def save(self, name="verification"):
         """Writes the world to ``<run dir>/<name>.msav`` with the game's save writer."""
